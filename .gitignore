@@ -7,3 +7,8 @@ release/
 .claude/worktrees/
 .claude/settings.local.json
 .env
+
+# Artefatti di makepkg (PKGBUILD in root): ancorati, per non ignorare le cartelle src/ del monorepo.
+/src/
+/pkg/
+/*.pkg.tar.*
