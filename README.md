@@ -57,6 +57,21 @@ Scarica l'ultima versione dalla pagina delle
 Al primo avvio si accede con il login Polimi (SSO), in una finestra dedicata,
 come nell'app ufficiale Moodle Mobile. L'app non chiede la password di WeBeep.
 
+### Installazione su Arch Linux
+
+Dal checkout del repository, con `PKGBUILD` nella root (pacchetto `webeep-desktop-git`,
+compila l'ultimo commit committato e installa in `/opt/webeep-desktop`):
+
+```bash
+git clone https://github.com/gioelerosana/webeep-desktop.git
+cd webeep-desktop
+makepkg -si
+```
+
+La versione è ricavata da git (es. `26.3.2.r0.ga6b162b`), non dai `package.json`. Le
+modifiche non committate non entrano nel pacchetto. Gli aggiornamenti si fanno
+ricompilando il checkout, come sopra.
+
 ## Aggiornamenti
 
 - **Windows**: l'app controlla le Release su GitHub e avvisa se c'è una versione
