@@ -828,6 +828,9 @@ delle sezioni 5.3 e 7.1.
 - **Dockerfile multi-stage** su `node:22-slim`: uno stadio di build (installazione con
   lockfile, build, `pnpm deploy` del pacchetto in produzione) e uno stadio finale che copia
   solo il risultato.
+- **Immagine multi-arch**: `ghcr.io/gioelerosana/webeep-server` è pubblicata per `linux/amd64` e
+  `linux/arm64`, con il tag della versione e `latest`. Per ripubblicarla di una release già uscita:
+  Actions → **Docker** → Run workflow, con il tag (vedi [RELEASE.md](RELEASE.md)).
 - Utente non root: `USER node` (uid 1000). `/data` deve essere scrivibile da quell'utente.
 - `ENV WEBEEP_DATA_DIR=/data PORT=8787`, `VOLUME ["/data"]`, `EXPOSE 8787`.
 - I segreti arrivano dall'ambiente del container (file d'ambiente o secret del runtime),

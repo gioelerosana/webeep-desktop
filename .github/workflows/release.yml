@@ -68,50 +68,22 @@ jobs:
       - name: Test
         run: pnpm test
 
-  # Immagine Docker del server privato (apps/server, docs/SERVER.md §8), pubblicata su GHCR con
-  # il numero di versione e `latest`. Ha la stessa condizione della Release: un lancio manuale
-  # su un branch non pubblica nulla. Dipende solo dalla verifica, quindi corre in parallelo
-  # ai build desktop. Il pacchetto resta privato: il workflow non ne cambia la visibilità.
+  # Immagine Docker del server privato (apps/server, docs/SERVER.md §8): il lavoro è in
+  # docker.yml, richiamato con il tag della release. Ha la stessa condizione della Release: un
+  # lancio manuale su un branch non pubblica nulla. Dipende solo dalla verifica, quindi corre
+  # in parallelo ai build desktop. Il pacchetto resta privato: il workflow non ne cambia la visibilità.
+  # Il job richiede gli stessi permessi che concede a docker.yml (un workflow richiamato non
+  # può averne di più).
   docker:
     needs: verify
     if: inputs.tag != '' || (github.event_name == 'push' && github.ref_type == 'tag')
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE: ghcr.io/gioelerosana/webeep-server
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-
-      # La versione dell'immagine è il tag senza «v» (es. v26.3.1 → 26.3.1); il tag è già
-      # stato verificato dal job verify.
-      - name: Versione dell'immagine
-        id: image
-        run: echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
-
-      # Solo amd64: il build arm64 via QEMU non è stato misurato e rallenterebbe la release.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: apps/server/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ steps.image.outputs.version }}
-            ${{ env.IMAGE }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+    uses: ./.github/workflows/docker.yml
+    with:
+      # Nel richiamo da release-manual c'è l'input; nel push del tag è il nome del ref.
+      tag: ${{ inputs.tag || github.ref_name }}
 
   build:
     needs: verify
