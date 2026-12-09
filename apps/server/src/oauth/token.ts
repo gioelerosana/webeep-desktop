@@ -8,10 +8,12 @@ import {
   ACCESS_TOKEN_TTL_SECONDS,
   GRANT_AUTHORIZATION_CODE,
   GRANT_REFRESH_TOKEN,
+  SCOPE_WEBEEP_READ,
   TOKEN_TYPE_BEARER,
 } from './constants.js';
+import { clientKnown } from './clients.js';
 import type { OAuthContext, Route } from './context.js';
-import { isPkceValue, singleValue } from './params.js';
+import { isPkceValue, isRepeated, singleValue } from './params.js';
 import { oauthError } from './responses.js';
 import { byMethod } from './route.js';
 import { issueAccessToken, issueRefreshToken, revokeRefreshToken, rotateRefreshToken } from './tokens.js';
@@ -26,6 +28,8 @@ const tokenResponse = (accessToken: string, refreshToken: string): Response =>
       token_type: TOKEN_TYPE_BEARER,
       expires_in: ACCESS_TOKEN_TTL_SECONDS,
       refresh_token: refreshToken,
+      // Lo scope concesso è sempre quello del connettore (D5).
+      scope: SCOPE_WEBEEP_READ,
     },
     { Pragma: PRAGMA_NO_CACHE },
   );
@@ -86,8 +90,14 @@ const tokenRoute: Route = async (ctx, request) => {
   const clientId = singleValue(params, 'client_id');
   if (clientId === undefined) return oauthError(400, 'invalid_request', 'client_id mancante o ripetuto');
   const state = await ctx.store.read();
-  if (!state.clients.some((client) => client.clientId === clientId)) {
+  if (!clientKnown(state.clients, clientId)) {
     return oauthError(401, 'invalid_client', 'client sconosciuto');
+  }
+  // `resource` è facoltativo (RFC 8707): se c'è, deve essere questo server (D6).
+  if (isRepeated(params, 'resource')) return oauthError(400, 'invalid_request', 'resource ripetuto');
+  const resource = singleValue(params, 'resource');
+  if (resource !== undefined && resource !== ctx.config.resourceUrl) {
+    return oauthError(400, 'invalid_target', 'resource non corrisponde a questo server');
   }
 
   if (grantType === GRANT_AUTHORIZATION_CODE) return exchangeAuthorizationCode(ctx, params, clientId);

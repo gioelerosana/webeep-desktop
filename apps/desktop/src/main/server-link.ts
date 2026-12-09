@@ -86,12 +86,16 @@ const pageHtml = (text: string): string => `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WeBeep Desktop</title>
 <style>
-body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; background: #fafafa; color: #18181b; }
-p { margin: 0; padding: 0 16px; font-size: 16px; text-align: center; }
-@media (prefers-color-scheme: dark) { body { background: #18181b; color: #fafafa; } }
+/* Colori del design system T3 Code (packages/ui-kit/src/theme.css), tema chiaro e scuro. */
+:root { color-scheme: light dark; --background: oklch(0.992 0 0); --foreground: oklch(0.274 0.006 286.033); --card: #ffffff; --border: oklch(0.92 0.004 286.32); --muted-foreground: oklch(0.552 0.016 285.938); }
+@media (prefers-color-scheme: dark) { :root { --background: oklch(0.145 0 0); --foreground: oklch(0.97 0 0); --card: #111111; --border: rgba(255, 255, 255, 0.06); --muted-foreground: #818181; } }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; background: var(--background); color: var(--foreground); }
+.card { box-sizing: border-box; width: 100%; max-width: 24rem; padding: 20px 24px; border: 1px solid var(--border); border-radius: 0.625rem; background: var(--card); text-align: center; }
+.brand { margin: 0 0 6px; font-size: 11px; line-height: 16px; color: var(--muted-foreground); }
+p { margin: 0; font-size: 15px; line-height: 22px; }
 </style>
 </head>
-<body><p>${text}.</p></body>
+<body><main class="card"><p class="brand">WeBeep Desktop</p><p>${text}.</p></main></body>
 </html>`;
 const PAGE_DONE = pageHtml(PAGE_DONE_TEXT);
 const PAGE_FAILED = pageHtml(PAGE_FAILED_TEXT);
@@ -139,7 +143,7 @@ const UNKNOWN_FAILURE: FailureDescription = { kind: 'unknown', message: UNEXPECT
 const invalidInput = (message: string): ServerLinkError => new ServerLinkError('invalid-input', message);
 
 /** Accetta solo l'origine del server: `https://host[:porta]`, oppure `http://` verso localhost. */
-export const parseServerUrl = (raw: unknown): string => {
+const parseServerUrl = (raw: unknown): string => {
   const text = typeof raw === 'string' ? raw.trim() : '';
   let url: URL;
   try {

@@ -7,7 +7,9 @@ import {
   CODE_CHALLENGE_METHOD_S256,
   GRANT_AUTHORIZATION_CODE,
   GRANT_REFRESH_TOKEN,
+  RESOURCE_NAME,
   RESPONSE_TYPE_CODE,
+  SCOPES_SUPPORTED,
   TOKEN_AUTH_METHOD_NONE,
 } from './constants.js';
 import type { Route } from './context.js';
@@ -20,6 +22,8 @@ const protectedResourceRoute: Route = async (ctx) =>
     resource: ctx.config.resourceUrl,
     authorization_servers: [ctx.config.publicUrl],
     bearer_methods_supported: [BEARER_METHOD_HEADER],
+    scopes_supported: SCOPES_SUPPORTED,
+    resource_name: RESOURCE_NAME,
   });
 
 const authorizationServerRoute: Route = async (ctx) => {
@@ -34,6 +38,12 @@ const authorizationServerRoute: Route = async (ctx) => {
     grant_types_supported: [GRANT_AUTHORIZATION_CODE, GRANT_REFRESH_TOKEN],
     code_challenge_methods_supported: [CODE_CHALLENGE_METHOD_S256],
     token_endpoint_auth_methods_supported: [TOKEN_AUTH_METHOD_NONE],
+    scopes_supported: SCOPES_SUPPORTED,
+    // RFC 9207: le risposte di /authorize portano `iss`.
+    authorization_response_iss_parameter_supported: true,
+    // Client ID Metadata Documents (D7).
+    client_id_metadata_document_supported: true,
+    revocation_endpoint_auth_methods_supported: [TOKEN_AUTH_METHOD_NONE],
   });
 };
 

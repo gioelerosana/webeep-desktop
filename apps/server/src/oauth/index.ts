@@ -12,6 +12,8 @@ import type { Oidc } from '../oidc/index.js';
 import {
   AUTHORIZATION_SERVER_PATH,
   AUTHORIZE_PATH,
+  CLIENT_METADATA_FETCHES_PER_MINUTE,
+  CLIENT_METADATA_WINDOW_MS,
   CONSENT_PATH,
   PROTECTED_RESOURCE_ALIAS_PATH,
   PROTECTED_RESOURCE_PATH,
@@ -19,19 +21,33 @@ import {
   REVOKE_PATH,
   TOKEN_PATH,
 } from './constants.js';
-import type { AccessTokenRecord, AuthorizationCodeRecord, ConsentRecord, OAuthContext, Route } from './context.js';
+import type {
+  AccessTokenRecord,
+  AuthorizationCodeRecord,
+  ConsentRecord,
+  MetadataCacheRecord,
+  MetadataFetch,
+  OAuthContext,
+  Route,
+} from './context.js';
 import { authorizeRoute, consentRoute, createConsentContinuation } from './authorize.js';
 import { byMethod } from './route.js';
 import { authorizationServerMetadataRoute, protectedResourceMetadataRoute } from './metadata.js';
 import { registerRoute } from './register.js';
 import { revokeEndpointRoute, tokenEndpointRoute } from './token.js';
 import { revokeAllTokens, verifyAccessToken } from './tokens.js';
+import { createRateLimiter } from '../http/rate-limiter.js';
 
 export type OAuthDeps = {
   readonly config: Config;
   readonly store: StateManager;
   /** Login Authentik (docs/SERVER.md §10): `/authorize` lo avvia e il consenso ne è la continuazione. */
   readonly oidc: Oidc;
+  /**
+   * Recupero dei Client ID Metadata Document (D7). Default: `globalThis.fetch`, letto al momento
+   * della chiamata; i test passano una funzione finta, così non vanno in rete.
+   */
+  readonly fetch?: MetadataFetch;
 };
 
 export type OAuth = {
@@ -53,6 +69,7 @@ export const createOAuth = (deps: OAuthDeps): OAuth => {
   const accessTokens = new Map<string, AccessTokenRecord>();
   const codes = new Map<string, AuthorizationCodeRecord>();
   const consents = new Map<string, ConsentRecord>();
+  const metadataCache = new Map<string, MetadataCacheRecord>();
   const ctx: OAuthContext = {
     config: deps.config,
     store: deps.store,
@@ -60,6 +77,13 @@ export const createOAuth = (deps: OAuthDeps): OAuth => {
     accessTokens,
     codes,
     consents,
+    fetchMetadata: deps.fetch ?? ((url, init) => globalThis.fetch(url, init)),
+    metadataCache,
+    metadataFetchLimiter: createRateLimiter({
+      windowMs: CLIENT_METADATA_WINDOW_MS,
+      max: CLIENT_METADATA_FETCHES_PER_MINUTE,
+      now: () => Date.now(),
+    }),
   };
 
   // Il dopo-login di `/authorize` mostra il consenso: va registrato prima del primo login.

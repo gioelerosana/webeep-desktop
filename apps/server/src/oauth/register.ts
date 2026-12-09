@@ -1,19 +1,17 @@
 /*
  * `POST /register` (RFC 7591, docs/SERVER.md §5.2). Endpoint aperto: la protezione è il
- * consenso dato in `/authorize`. Al ventunesimo client si eliminano i più vecchi, con i loro
- * refresh token e i loro access token in memoria.
+ * consenso dato in `/authorize`. Oltre il tetto (50) escono prima i client senza refresh token
+ * validi, poi i più vecchi, con i loro refresh token e i loro access token in memoria (D8):
+ * Gemini CLI si ri-registra a ogni autenticazione e non deve buttare fuori gli altri client.
  */
 import { z } from 'zod';
 import { randomBase64Url } from '../crypto.js';
 import { jsonResponse } from '../http/responses.js';
-import type { OAuthClient } from '../state/schema.js';
+import type { OAuthClient, RefreshTokenRecord } from '../state/schema.js';
 import {
   CLIENT_ID_BYTES,
   GRANT_AUTHORIZATION_CODE,
   GRANT_REFRESH_TOKEN,
-  HTTP_PROTOCOL,
-  HTTPS_PROTOCOL,
-  LOOPBACK_HOSTS,
   MAX_CLIENT_NAME_LENGTH,
   MAX_REDIRECT_URIS,
   MAX_REGISTERED_CLIENTS,
@@ -22,8 +20,10 @@ import {
   TOKEN_AUTH_METHOD_NONE,
 } from './constants.js';
 import type { Route } from './context.js';
-import { readJsonBody } from './params.js';
+import { isAllowedRedirectUri } from './redirect-uri.js';
+import { normalizeName, readJsonBody } from './params.js';
 import { oauthError } from './responses.js';
+import { purgeAccessTokensOf, pruneStale } from './tokens.js';
 
 const registrationSchema = z.object({
   client_name: z.string().max(MAX_CLIENT_NAME_LENGTH).optional(),
@@ -31,23 +31,26 @@ const registrationSchema = z.object({
   token_endpoint_auth_method: z.literal(TOKEN_AUTH_METHOD_NONE).optional(),
   grant_types: z.array(z.enum([GRANT_AUTHORIZATION_CODE, GRANT_REFRESH_TOKEN])).optional(),
   response_types: z.array(z.literal(RESPONSE_TYPE_CODE)).optional(),
+  // Accettato e ignorato: il connettore concede sempre webeep:read (D5).
+  scope: z.unknown().optional(),
 });
 
 /**
- * Un redirect_uri è ammesso se è assoluto, senza frammento, e: https, oppure http verso
- * localhost o 127.0.0.1 (qualsiasi porta).
+ * Client da eliminare per tornare al tetto: prima quelli senza refresh token validi, dal più
+ * vecchio; poi i più vecchi in assoluto. Il client appena registrato non è tra i candidati.
  */
-const isAllowedRedirectUri = (value: string): boolean => {
-  if (!URL.canParse(value) || value.includes('#')) return false;
-  const url = new URL(value);
-  if (url.protocol === HTTPS_PROTOCOL) return true;
-  return url.protocol === HTTP_PROTOCOL && LOOPBACK_HOSTS.has(url.hostname);
-};
-
-/** Nome senza spazi ai bordi; vuoto diventa assente. */
-const normalizeName = (name: string | undefined): string | undefined => {
-  const trimmed = name?.trim();
-  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+const selectEvictions = (
+  clients: readonly OAuthClient[],
+  refreshTokens: readonly RefreshTokenRecord[],
+  now: number,
+): readonly string[] => {
+  const excess = Math.max(0, clients.length + 1 - MAX_REGISTERED_CLIENTS);
+  const hasValidRefresh = (clientId: string): boolean =>
+    refreshTokens.some((record) => record.clientId === clientId && record.expiresAt > now);
+  const oldestFirst = (left: OAuthClient, right: OAuthClient): number => left.createdAt - right.createdAt;
+  const idle = clients.filter((client) => !hasValidRefresh(client.clientId)).sort(oldestFirst);
+  const active = clients.filter((client) => hasValidRefresh(client.clientId)).sort(oldestFirst);
+  return [...idle, ...active].slice(0, excess).map((client) => client.clientId);
 };
 
 export const registerRoute: Route = async (ctx, request) => {
@@ -58,7 +61,7 @@ export const registerRoute: Route = async (ctx, request) => {
     return oauthError(
       400,
       'invalid_redirect_uri',
-      'redirect_uri non ammesso: serve https, oppure http su localhost o 127.0.0.1, senza frammento',
+      'redirect_uri non ammesso: serve https, oppure http su localhost, 127.0.0.1 o [::1], senza frammento',
     );
   }
 
@@ -68,20 +71,19 @@ export const registerRoute: Route = async (ctx, request) => {
   const client: OAuthClient = { clientId, clientName, redirectUris: body.redirect_uris, createdAt: now };
 
   // Ids dei client eliminati per superare il tetto: serve dopo l'update per ripulire la memoria.
-  const evicted: string[] = [];
+  const outcome: { evicted: readonly string[] } = { evicted: [] };
+  // Prima si tolgono i client inattivi (docs/SERVER.md §5.2), poi si applica il tetto.
   await ctx.store.update((state) => {
-    const clients = [...state.clients, client].sort((left, right) => left.createdAt - right.createdAt);
-    const removedCount = Math.max(0, clients.length - MAX_REGISTERED_CLIENTS);
-    clients.slice(0, removedCount).forEach((removed) => evicted.push(removed.clientId));
+    const fresh = pruneStale(state, now);
+    const evicted = selectEvictions(fresh.clients, fresh.refreshTokens, now);
+    outcome.evicted = evicted;
     return {
-      ...state,
-      clients: clients.slice(removedCount),
-      refreshTokens: state.refreshTokens.filter((record) => !evicted.includes(record.clientId)),
+      ...fresh,
+      clients: [...fresh.clients.filter((known) => !evicted.includes(known.clientId)), client],
+      refreshTokens: fresh.refreshTokens.filter((record) => !evicted.includes(record.clientId)),
     };
   });
-  ctx.accessTokens.forEach((record, hash) => {
-    if (evicted.includes(record.clientId)) ctx.accessTokens.delete(hash);
-  });
+  purgeAccessTokensOf(ctx, outcome.evicted);
 
   return jsonResponse(201, {
     client_id: clientId,

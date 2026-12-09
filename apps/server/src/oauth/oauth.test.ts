@@ -15,9 +15,20 @@ const REDIRECT_URI = 'http://localhost:3333/callback';
 const CLIENT_IP = '203.0.113.7';
 const STATE_VALUE = 'stato-di-prova';
 const CODE_TTL_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IDLE_CLIENT_TTL_DAYS = 45;
+const REFRESH_TOKEN_TTL_DAYS = 30;
+const ROTATION_DAY = 20;
+const PAST_REFRESH_EXPIRY_DAY = REFRESH_TOKEN_TTL_DAYS + 1;
+const FIXED_NOW = Date.parse('2026-01-01T00:00:00Z');
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_TTL_MS = 3600 * 1000;
-const REGISTRATION_LIMIT = 20;
+const REGISTRATION_LIMIT = 50;
+const CLIENT_METADATA_CACHE_TTL_MS = 10 * 60 * 1000;
+const CLIENT_METADATA_FETCHES_PER_MINUTE = 10;
+const CLIENT_METADATA_MAX_BYTES = 64 * 1024;
+const LOOPBACK_OTHER_PORT_URI = 'http://localhost:55555/callback';
+const SCOPE_READ = 'webeep:read';
 const SECRET_KEY_BYTES = 32;
 const SECRET_KEY_FILL = 7;
 const METHOD_NOT_ALLOWED = 405;
@@ -210,6 +221,8 @@ describe('OAuth', () => {
           resource: RESOURCE,
           authorization_servers: [BASE],
           bearer_methods_supported: ['header'],
+          scopes_supported: [SCOPE_READ],
+          resource_name: 'WeBeep',
         });
       });
     });
@@ -226,6 +239,10 @@ describe('OAuth', () => {
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['none'],
+        scopes_supported: [SCOPE_READ],
+        authorization_response_iss_parameter_supported: true,
+        client_id_metadata_document_supported: true,
+        revocation_endpoint_auth_methods_supported: ['none'],
       });
     });
 
@@ -277,7 +294,7 @@ describe('OAuth', () => {
       });
     });
 
-    it('mantiene al massimo 20 client eliminando i più vecchi', async () => {
+    it('mantiene al massimo 50 client eliminando i più vecchi senza refresh token', async () => {
       const firstClient = await register();
       const pkce = pkcePair();
       await inSequence(Array.from({ length: REGISTRATION_LIMIT - 1 }, (_, index) => index), async () => {
@@ -293,6 +310,99 @@ describe('OAuth', () => {
 
       const response = await send(new Request(`${BASE}${authorizeQuery(firstClient, pkce.challenge)}`));
       expect(response.status).toBe(400);
+    });
+
+    it('al tetto escono prima i client senza refresh token validi, e il refresh token resta valido', async () => {
+      const kept = await register();
+      const pkce = pkcePair();
+      const keptTokens = await jsonOf(await exchangeCode(kept, await approve(kept, pkce.challenge), pkce.verifier));
+      const idle = await register();
+      await inSequence(Array.from({ length: REGISTRATION_LIMIT - 2 }, (_, index) => index), async () => {
+        await register();
+      });
+      expect((await store.read()).clients).toHaveLength(REGISTRATION_LIMIT);
+
+      await register();
+      const ids = (await store.read()).clients.map((client) => client.clientId);
+      expect(ids).toContain(kept);
+      expect(ids).not.toContain(idle);
+      expect((await jsonOf(await refresh(kept, stringField(keptTokens, 'refresh_token')))).error).toBeUndefined();
+    });
+
+    it('accetta http su [::1] in registrazione e in autorizzazione (D3)', async () => {
+      const response = await send(jsonPost('/register', { redirect_uris: ['http://[::1]:3333/callback'] }));
+      expect(response.status).toBe(201);
+      const clientId = stringField(await jsonOf(response), 'client_id');
+      const pkce = pkcePair();
+      const page = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { redirect_uri: 'http://[::1]:4444/callback' })}`));
+      expect(page.status).toBe(200);
+    });
+
+    it('rifiuta in registrazione uno schema non ammesso anche su localhost', async () => {
+      const rejected = await send(jsonPost('/register', { redirect_uris: ['ftp://localhost/cb'] }));
+      expect(rejected.status).toBe(400);
+    });
+  });
+
+  describe('scadenza dei client inattivi (docs/SERVER.md §5.2)', () => {
+    /** Orologio finto: solo `Date`, così le promesse e la crittografia restano reali. */
+    const setDay = (day: number): void => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW + day * DAY_MS);
+    };
+    const clientIds = async (): Promise<string[]> => (await store.read()).clients.map((client) => client.clientId);
+
+    it('elimina un client più vecchio di 45 giorni senza refresh token validi', async () => {
+      setDay(0);
+      const idle = await register();
+      setDay(IDLE_CLIENT_TTL_DAYS + 1);
+      const fresh = await register();
+      const ids = await clientIds();
+      expect(ids).not.toContain(idle);
+      expect(ids).toEqual([fresh]);
+    });
+
+    it('mantiene un client vecchio che ha un refresh token valido, e il token resta utilizzabile', async () => {
+      setDay(0);
+      const active = await register();
+      const pkce = pkcePair();
+      const issued = await jsonOf(await exchangeCode(active, await approve(active, pkce.challenge), pkce.verifier));
+      // L'uso a 20 giorni ruota il refresh token: il nuovo scade al giorno 50, oltre la soglia di 45.
+      setDay(ROTATION_DAY);
+      const rotated = await jsonOf(await refresh(active, stringField(issued, 'refresh_token')));
+      setDay(IDLE_CLIENT_TTL_DAYS + 1);
+      await register();
+      expect(await clientIds()).toContain(active);
+      expect((await jsonOf(await refresh(active, stringField(rotated, 'refresh_token')))).error).toBeUndefined();
+    });
+
+    it('mantiene un client recente anche senza token', async () => {
+      setDay(0);
+      const recent = await register();
+      setDay(IDLE_CLIENT_TTL_DAYS - 1);
+      await register();
+      expect(await clientIds()).toContain(recent);
+    });
+
+    it('rimuove i refresh token scaduti alla registrazione e all\'emissione di token', async () => {
+      setDay(0);
+      const first = await register();
+      const pkce = pkcePair();
+      const firstTokens = await jsonOf(await exchangeCode(first, await approve(first, pkce.challenge), pkce.verifier));
+      // Oltre i 30 giorni il refresh token di `first` è scaduto, ma il client è ancora recente (31 < 45).
+      setDay(PAST_REFRESH_EXPIRY_DAY);
+      await register();
+      expect((await store.read()).refreshTokens).toHaveLength(0);
+      expect(await clientIds()).toContain(first);
+      expect((await jsonOf(await refresh(first, stringField(firstTokens, 'refresh_token')))).error).toBe('invalid_grant');
+
+      // Stesso effetto quando un altro client riceve un token: la pulizia gira anche lì.
+      const second = await register();
+      const secondPkce = pkcePair();
+      const secondTokens = await jsonOf(await exchangeCode(second, await approve(second, secondPkce.challenge), secondPkce.verifier));
+      const refreshTokens = (await store.read()).refreshTokens;
+      expect(refreshTokens.map((record) => record.clientId)).toEqual([second]);
+      expect((await jsonOf(await refresh(second, stringField(secondTokens, 'refresh_token')))).error).toBeUndefined();
     });
   });
 
@@ -336,10 +446,8 @@ describe('OAuth', () => {
       const html = await response.text();
       expect(html).not.toContain('<script>');
       expect(html).not.toContain('<b>Mario');
-      expect(html).toContain(
-        'Autorizza &lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39; (localhost:3333) ad accedere a WeBeep in sola lettura',
-      );
-      expect(html).toContain('Accesso effettuato come &lt;b&gt;Mario&lt;/b&gt;.');
+      expect(html).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39;');
+      expect(html).toContain('&lt;b&gt;Mario&lt;/b&gt;');
       expect(html).toContain('action="/authorize/consent"');
       expect(html).toContain('name="decision" value="allow">autorizza');
       expect(html).toContain('name="decision" value="deny">annulla');
@@ -354,7 +462,8 @@ describe('OAuth', () => {
       const clientId = await register({ client_name: undefined });
       const pkce = pkcePair();
       const html = await (await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge)}`))).text();
-      expect(html).toContain('Autorizza un&#39;app senza nome (localhost:3333) ad accedere a WeBeep in sola lettura');
+      expect(html).toContain("un&#39;app senza nome");
+      expect(html).toContain('localhost:3333');
     });
 
     it('autorizza: codice di 60 secondi, poi token e refresh con rotazione', async () => {
@@ -585,6 +694,214 @@ describe('OAuth', () => {
       expect((await jsonOf(unknown)).error).toBe('invalid_client');
     });
   });
+
+  describe('redirect loopback, iss, scope e resource (D3-D6)', () => {
+    it('loopback: porta diversa accettata, host o percorso diversi rifiutati senza redirect', async () => {
+      const clientId = await register();
+      const pkce = pkcePair();
+      const otherPort = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { redirect_uri: LOOPBACK_OTHER_PORT_URI })}`));
+      expect(otherPort.status).toBe(200);
+      const otherHost = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { redirect_uri: 'http://127.0.0.1:3333/callback' })}`));
+      expect(otherHost.status).toBe(400);
+      expect(otherHost.headers.get('Location')).toBeNull();
+      const otherPath = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { redirect_uri: 'http://localhost:3333/altro' })}`));
+      expect(otherPath.status).toBe(400);
+    });
+
+    it('loopback con porta diversa: il codice torna su quella porta e il token la vuole uguale', async () => {
+      const clientId = await register();
+      const pkce = pkcePair();
+      const page = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { redirect_uri: LOOPBACK_OTHER_PORT_URI })}`));
+      const response = await decide(consentTokenOf(await page.text()), 'allow');
+      const location = new URL(response.headers.get('Location') ?? '');
+      expect(`${location.origin}${location.pathname}`).toBe(LOOPBACK_OTHER_PORT_URI);
+      const code = location.searchParams.get('code') ?? '';
+
+      const right = await send(formPost('/token', { grant_type: 'authorization_code', code, redirect_uri: LOOPBACK_OTHER_PORT_URI, client_id: clientId, code_verifier: pkce.verifier }));
+      expect(right.status).toBe(200);
+    });
+
+    it('iss = URL pubblico su ogni redirect di /authorize e /authorize/consent', async () => {
+      const clientId = await register();
+      const pkce = pkcePair();
+      const badResponseType = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { response_type: 'token' })}`));
+      const rejected = new URL(badResponseType.headers.get('Location') ?? '');
+      expect(rejected.searchParams.get('iss')).toBe(BASE);
+      expect(rejected.searchParams.get('state')).toBe(STATE_VALUE);
+
+      const allowedPage = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge)}`));
+      const allowed = new URL((await decide(consentTokenOf(await allowedPage.text()), 'allow')).headers.get('Location') ?? '');
+      expect(allowed.searchParams.get('iss')).toBe(BASE);
+      expect(allowed.searchParams.get('code')).not.toBeNull();
+
+      const deniedPage = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge)}`));
+      const denied = new URL((await decide(consentTokenOf(await deniedPage.text()), 'deny')).headers.get('Location') ?? '');
+      expect(denied.searchParams.get('error')).toBe('access_denied');
+      expect(denied.searchParams.get('iss')).toBe(BASE);
+    });
+
+    it('scope: valori sconosciuti ignorati in /authorize, token con scope webeep:read', async () => {
+      const clientId = await register({ scope: 'webeep:read tutto' });
+      const pkce = pkcePair();
+      const page = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge, { scope: 'webeep:read altro' })}`));
+      expect(page.status).toBe(200);
+      const code = await approve(clientId, pkce.challenge);
+      const tokens = await jsonOf(await exchangeCode(clientId, code, pkce.verifier));
+      expect(tokens.scope).toBe(SCOPE_READ);
+      expect((await jsonOf(await refresh(clientId, stringField(tokens, 'refresh_token')))).scope).toBe(SCOPE_READ);
+    });
+
+    it('resource in /token: diverso da questo server è invalid_target, uguale o assente va bene', async () => {
+      const clientId = await register();
+      const pkce = pkcePair();
+      const code = await approve(clientId, pkce.challenge);
+      const wrong = await send(formPost('/token', { grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI, client_id: clientId, code_verifier: pkce.verifier, resource: 'https://altro.example/mcp' }));
+      expect(wrong.status).toBe(400);
+      expect((await jsonOf(wrong)).error).toBe('invalid_target');
+
+      const right = await send(formPost('/token', { grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI, client_id: clientId, code_verifier: pkce.verifier, resource: RESOURCE }));
+      expect(right.status).toBe(200);
+    });
+  });
+
+  describe('Client ID Metadata Document (D7)', () => {
+    const CLIENT_URL = 'https://claude.example.org/oauth/client.json';
+    const CLIENT_HOST = 'claude.example.org';
+    const CLIENT_NAME = 'App di prova CIMD';
+    const CLIENT_URL_FAILING = 'https://client-che-fallisce.example.org/client.json';
+    let fetchedUrls: string[];
+    let replies: Map<string, () => Response>;
+
+    const documentFor = (url: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+      client_id: url,
+      client_name: CLIENT_NAME,
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: 'none',
+      ...extra,
+    });
+
+    const serveDocument = (url: string, document: unknown): void => {
+      replies.set(url, () => new Response(JSON.stringify(document), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    };
+
+    beforeEach(() => {
+      fetchedUrls = [];
+      replies = new Map();
+      oauth = createOAuth({
+        config,
+        store,
+        oidc: createInstantOidc(),
+        fetch: async (url) => {
+          fetchedUrls.push(url);
+          const reply = replies.get(url);
+          return reply === undefined ? new Response('non trovato', { status: 404 }) : reply();
+        },
+      });
+    });
+
+    it('autorizza un client CIMD: nome e host verificato nel consenso, nessun salvataggio su disco', async () => {
+      serveDocument(CLIENT_URL, documentFor(CLIENT_URL));
+      const pkce = pkcePair();
+      const page = await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain(CLIENT_NAME);
+      expect(html).toContain(`identità verificata da ${CLIENT_HOST}`);
+
+      const code = await approve(CLIENT_URL, pkce.challenge);
+      const tokens = await jsonOf(await exchangeCode(CLIENT_URL, code, pkce.verifier));
+      expect(tokens.scope).toBe(SCOPE_READ);
+      const refreshed = await refresh(CLIENT_URL, stringField(tokens, 'refresh_token'));
+      expect(refreshed.status).toBe(200);
+      expect((await store.read()).clients.some((client) => client.clientId === CLIENT_URL)).toBe(false);
+      expect(fetchedUrls).toEqual([CLIENT_URL]);
+    });
+
+    it('il client_id nel documento deve coincidere con l\'URL: pagina 400', async () => {
+      serveDocument(CLIENT_URL, documentFor('https://altro.example.org/client.json'));
+      const pkce = pkcePair();
+      const response = await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Location')).toBeNull();
+    });
+
+    it('redirect del documento non ammesso o redirect richiesto assente dal documento: pagina 400', async () => {
+      serveDocument(CLIENT_URL, documentFor(CLIENT_URL, { redirect_uris: ['http://app.example.org/cb'] }));
+      const pkce = pkcePair();
+      const badDocument = await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      expect(badDocument.status).toBe(400);
+
+      serveDocument(CLIENT_URL, documentFor(CLIENT_URL));
+      const notListed = await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge, { redirect_uri: 'https://evil.example/cb' })}`));
+      expect(notListed.status).toBe(400);
+      expect(notListed.headers.get('Location')).toBeNull();
+    });
+
+    it('URL con IP letterale, localhost, nomi riservati o forma non ammessa: rifiutato senza recupero', async () => {
+      const invalidUrls = [
+        'https://203.0.113.7/client.json',
+        'https://[::1]/client.json',
+        'https://localhost/client.json',
+        'https://app.localhost/client.json',
+        'https://intranet.internal/client.json',
+        'https://app.example.org/',
+        'https://utente:password@app.example.org/client.json',
+        'https://app.example.org/client.json#frammento',
+        'http://app.example.org/client.json',
+      ];
+      const statuses: number[] = [];
+      await inSequence(invalidUrls, async (url) => {
+        const pkce = pkcePair();
+        statuses.push((await send(new Request(`${BASE}${authorizeQuery(url, pkce.challenge)}`))).status);
+      });
+      expect(statuses).toEqual(invalidUrls.map(() => 400));
+      expect(fetchedUrls).toEqual([]);
+    });
+
+    it('il documento è in cache per 10 minuti, poi viene riletto', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      serveDocument(CLIENT_URL, documentFor(CLIENT_URL));
+      const pkce = pkcePair();
+      await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      expect(fetchedUrls).toHaveLength(1);
+
+      vi.advanceTimersByTime(CLIENT_METADATA_CACHE_TTL_MS + 1);
+      await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL, pkce.challenge)}`));
+      expect(fetchedUrls).toHaveLength(2);
+    });
+
+    it('oltre 10 recuperi al minuto per IP: pagina 429', async () => {
+      const urls = Array.from({ length: CLIENT_METADATA_FETCHES_PER_MINUTE + 1 }, (_, index) => `https://client${index}.example.org/c.json`);
+      const statuses: number[] = [];
+      await inSequence(urls, async (url) => {
+        const pkce = pkcePair();
+        statuses.push((await send(new Request(`${BASE}${authorizeQuery(url, pkce.challenge)}`))).status);
+      });
+      expect(statuses).toEqual([...urls.slice(0, CLIENT_METADATA_FETCHES_PER_MINUTE).map(() => 400), 429]);
+    });
+
+    it('documento irraggiungibile, troppo grande, con errore HTTP, redirect o JSON non valido: pagina 400', async () => {
+      const bodies: readonly (() => Response)[] = [
+        () => new Response('x'.repeat(CLIENT_METADATA_MAX_BYTES + 1), { status: 200 }),
+        () => new Response('{}', { status: 200, headers: { 'content-length': String(CLIENT_METADATA_MAX_BYTES + 1) } }),
+        () => new Response('{}', { status: 500 }),
+        () => new Response('non json', { status: 200 }),
+        () => {
+          throw new TypeError('redirect rifiutato');
+        },
+      ];
+      const statuses: number[] = [];
+      await inSequence(bodies, async (reply) => {
+        replies.set(CLIENT_URL_FAILING, reply);
+        const pkce = pkcePair();
+        statuses.push((await send(new Request(`${BASE}${authorizeQuery(CLIENT_URL_FAILING, pkce.challenge)}`))).status);
+        fetchedUrls.length = 0;
+      });
+      expect(statuses).toEqual(bodies.map(() => 400));
+    });
+  });
+
 
   it('/register accetta solo POST', async () => {
     const response = await send(new Request(`${BASE}/register`, { method: 'GET' }));
