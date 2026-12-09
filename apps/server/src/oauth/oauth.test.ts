@@ -32,7 +32,9 @@ const SCOPE_READ = 'webeep:read';
 const SECRET_KEY_BYTES = 32;
 const SECRET_KEY_FILL = 7;
 const METHOD_NOT_ALLOWED = 405;
-const CONSENT_EXPIRED_MESSAGE = 'richiesta scaduta: riprova il collegamento da Claude';
+const CONSENT_EXPIRED_MESSAGE = 'richiesta scaduta: riprova il collegamento dal client';
+const INVALID_DECISION_MESSAGE = 'richiesta non valida: riprova il collegamento dal client';
+const CSP_CONSENT = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
 const CONSENT_FIELD = 'name="consent" value="';
 const IDENTITY: OidcIdentity = { sub: 'utente-1', name: 'Mario Rossi' };
 
@@ -452,8 +454,8 @@ describe('OAuth', () => {
       expect(html).toContain('name="decision" value="allow">autorizza');
       expect(html).toContain('name="decision" value="deny">annulla');
       expect(html).not.toContain('password');
-      expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
-      expect(response.headers.get('Content-Security-Policy')).toContain("form-action 'self' http://localhost:3333");
+      expect(response.headers.get('Content-Security-Policy')).toBe(CSP_CONSENT);
+      expect(response.headers.get('Content-Security-Policy')).not.toContain('form-action');
       expect(response.headers.get('X-Frame-Options')).toBe('DENY');
       expect(response.headers.get('Cache-Control')).toBe('no-store');
     });
@@ -551,12 +553,18 @@ describe('OAuth', () => {
       const missing = await send(formPost('/authorize/consent', { decision: 'allow' }));
       expect(missing.status).toBe(400);
       expect(missing.headers.get('Location')).toBeNull();
+      const missingHtml = await missing.text();
+      expect(missingHtml).toContain(CONSENT_EXPIRED_MESSAGE);
+      expect(missingHtml).not.toContain('Claude');
 
       const page = await send(new Request(`${BASE}${authorizeQuery(clientId, pkce.challenge)}`));
       const token = consentTokenOf(await page.text());
       const invalid = await decide(token, 'forse');
       expect(invalid.status).toBe(400);
       expect(invalid.headers.get('Location')).toBeNull();
+      const invalidHtml = await invalid.text();
+      expect(invalidHtml).toContain(INVALID_DECISION_MESSAGE);
+      expect(invalidHtml).not.toContain('Claude');
 
       const afterInvalid = await decide(token, 'allow');
       expect(afterInvalid.status).toBe(400);

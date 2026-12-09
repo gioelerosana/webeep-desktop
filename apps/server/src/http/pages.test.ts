@@ -5,7 +5,6 @@ import { landingPageResponse } from './landing.js';
 
 const PUBLIC_URL = 'https://webeep.example.test';
 const CONNECTOR_URL = `${PUBLIC_URL}/mcp`;
-const REDIRECT_ORIGIN = 'http://localhost:3333';
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const CONSENT_TOKEN = 'token-di-prova';
@@ -16,12 +15,12 @@ const CSP_HEADER = 'Content-Security-Policy';
 const SCRIPT_TAG = '<script';
 const CSP_LANDING = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const CSP_ERROR = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
-const CSP_CONSENT_FORM_ACTION = `form-action 'self' ${REDIRECT_ORIGIN}`;
+// Niente form-action: vedi il commento su consentPageResponse in oauth/html.ts.
+const CSP_CONSENT = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
 
 const consentPage = (overrides: Partial<ConsentPage> = {}): ConsentPage => ({
   clientName: 'Claude Code',
   redirectHost: 'localhost:3333',
-  redirectOrigin: REDIRECT_ORIGIN,
   isLoopback: true,
   verifiedClientHost: undefined,
   userLabel: USER_LABEL,
@@ -67,11 +66,10 @@ describe('pagina di consenso', () => {
     expect(html).toContain(`name="consent" value="${CONSENT_TOKEN}"`);
   });
 
-  it('imposta CSP con form-action sull origine del redirect e framing bloccato', () => {
-    const csp = consentPageResponse(HTTP_OK, consentPage()).headers.get(CSP_HEADER) ?? '';
-    expect(csp).toContain(CSP_CONSENT_FORM_ACTION);
-    expect(csp).toContain("frame-ancestors 'none'");
-    expect(csp).toContain("default-src 'none'");
+  it('imposta CSP senza form-action, con default-src, framing e base-uri bloccati', () => {
+    const csp = consentPageResponse(HTTP_OK, consentPage()).headers.get(CSP_HEADER);
+    expect(csp).toBe(CSP_CONSENT);
+    expect(csp).not.toContain('form-action');
   });
 
   it('non contiene script', async () => {

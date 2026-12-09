@@ -23,8 +23,6 @@ export type ConsentPage = {
   readonly clientName: string | undefined;
   /** Host del redirect_uri, con la porta se presente: è quello che l'utente deve riconoscere. */
   readonly redirectHost: string;
-  /** Origine di `redirect_uri`: serve in `form-action`, perché il browser applica la CSP anche al redirect. */
-  readonly redirectOrigin: string;
   /** true se redirect_uri è http su localhost, 127.0.0.1 o [::1]: l'app gira sul computer dell'utente. */
   readonly isLoopback: boolean;
   /** Host del client_id se è un Client ID Metadata Document, altrimenti undefined. */
@@ -80,14 +78,16 @@ const consentContent = (page: ConsentPage): string =>
   ].join('\n');
 
 /**
- * Pagina di consenso (docs/SERVER.md §5.3). `form-action` include l'origine di `redirect_uri`:
- * dopo l'invio del form il browser segue il redirect e applica la CSP anche a quello.
+ * Pagina di consenso (docs/SERVER.md §5.3). `form-action` è intenzionalmente omessa: nei browser
+ * Chromium la direttiva vale per tutta la catena di redirect che segue l'invio del form. Il
+ * callback del client (per esempio Gemini CLI su localhost) può rispondere con un 302 verso
+ * un'altra origine, e la CSP lo bloccherebbe lasciando l'utente fermo sul consenso.
  */
 export const consentPageResponse = (status: number, page: ConsentPage): Response =>
   documentResponse(
     status,
     documentHtml({ title: consentTitle(page), content: consentContent(page) }),
-    `${CSP_BASE}; form-action 'self' ${page.redirectOrigin}; ${CSP_FRAMING}`,
+    `${CSP_BASE}; ${CSP_FRAMING}`,
   );
 
 /** Pagina di errore che non reindirizza: client o redirect_uri non validi, richiesta scaduta. */
