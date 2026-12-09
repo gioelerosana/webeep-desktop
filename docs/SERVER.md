@@ -498,10 +498,12 @@ italiano, senza script né risorse esterne.
   parametri OAuth: restano nel server.
 - Il token CSRF è di 32 byte casuali in base64url, legato alla voce di consenso (sezione 3.2),
   valido 5 minuti e monouso.
-- Intestazioni: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self' <origine di redirect_uri>; frame-ancestors 'none'; base-uri 'none'`,
+- Intestazioni: `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'`,
   `X-Frame-Options: DENY`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
-  L'origine di `redirect_uri` in `form-action` è necessaria: il browser applica la CSP
-  anche al redirect che segue l'invio del form.
+  `form-action` è intenzionalmente omessa. Nei browser Chromium la direttiva vale per tutta la
+  catena di redirect dopo l'invio del form: il callback del client (per esempio Gemini CLI su
+  localhost) può rispondere con un 302 verso un'altra origine, e la CSP lo bloccherebbe lasciando
+  l'utente fermo sul consenso.
 
 Tipo condiviso (in `apps/server/src/oauth/html.ts`, firma fissa):
 
@@ -509,7 +511,6 @@ Tipo condiviso (in `apps/server/src/oauth/html.ts`, firma fissa):
 export type ConsentPage = {
   readonly clientName: string | undefined;
   readonly redirectHost: string;
-  readonly redirectOrigin: string;
   /** true se redirect_uri è http su localhost, 127.0.0.1 o [::1]. */
   readonly isLoopback: boolean;
   /** Host del client_id se è un Client ID Metadata Document, altrimenti undefined. */
@@ -528,7 +529,7 @@ Campi: `consent` (token CSRF) e `decision` (`allow` oppure `deny`).
 
 1. Il token CSRF deve esistere in memoria e non essere scaduto. In ogni caso la voce viene
    cancellata (monouso). Se manca o è scaduto: pagina HTML 400 "richiesta scaduta: riprova il
-   collegamento da Claude".
+   collegamento dal client". Il messaggio è neutro: il client può essere qualsiasi app, non solo Claude.
 2. I parametri OAuth sono quelli salvati nella voce di consenso, già validati in 5.3: il
    form non li trasmette e non possono essere alterati dal browser.
 3. `decision` diverso da `allow` e `deny`: pagina HTML 400.

@@ -49,8 +49,9 @@ const UNNAMED_USER = 'utente Authentik';
 const INVALID_REQUEST_TITLE = 'richiesta non valida';
 const CONSENT_EXPIRED_TITLE = 'richiesta scaduta';
 const RATE_LIMITED_TITLE = 'troppe richieste';
-const CONSENT_EXPIRED_MESSAGE = 'richiesta scaduta: riprova il collegamento da Claude';
-const INVALID_DECISION_MESSAGE = 'richiesta non valida: riprova il collegamento da Claude';
+// Messaggi neutri: il client che ha avviato il collegamento può essere qualsiasi app, non solo Claude.
+const CONSENT_EXPIRED_MESSAGE = 'richiesta scaduta: riprova il collegamento dal client';
+const INVALID_DECISION_MESSAGE = 'richiesta non valida: riprova il collegamento dal client';
 const ACCESS_DENIED_DESCRIPTION = "l'utente ha negato l'accesso";
 const UNREGISTERED_MESSAGE =
   "Il client o l'indirizzo di ritorno non sono registrati. L'autorizzazione non può proseguire.";
@@ -166,7 +167,6 @@ export const createConsentContinuation =
     return consentPageResponse(200, {
       clientName: payload.clientName,
       redirectHost: redirect.host,
-      redirectOrigin: redirect.origin,
       isLoopback: isLoopbackUri(payload.redirectUri),
       verifiedClientHost: verifiedHostOf(payload.clientId),
       userLabel: userLabel(identity),
