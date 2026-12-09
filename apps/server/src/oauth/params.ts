@@ -15,6 +15,12 @@ export const isRepeated = (params: URLSearchParams, name: string): boolean => pa
 /** Vero se `value` è un code_verifier o un code_challenge con lunghezza e alfabeto della RFC 7636. */
 export const isPkceValue = (value: string): boolean => PKCE_VALUE_PATTERN.test(value);
 
+/** Nome senza spazi ai bordi; vuoto diventa assente. */
+export const normalizeName = (name: string | undefined): string | undefined => {
+  const trimmed = name?.trim();
+  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+};
+
 /** Corpo JSON come valore sconosciuto; null se non è JSON valido (la validazione decide l'errore). */
 export const readJsonBody = async (request: Request): Promise<unknown> => {
   try {

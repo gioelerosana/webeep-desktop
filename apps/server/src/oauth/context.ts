@@ -3,6 +3,7 @@
  */
 import type { Config } from '../config.js';
 import type { RequestContext } from '../http/types.js';
+import type { RateLimiter } from '../http/rate-limiter.js';
 import type { ClaudeAuthorizePayload, Oidc } from '../oidc/index.js';
 import type { StateManager } from '../state/manager.js';
 
@@ -33,6 +34,26 @@ export type ConsentRecord = {
   readonly expiresAt: number;
 };
 
+/**
+ * Client risolto per una richiesta: o un client registrato (stato su disco), o un Client ID
+ * Metadata Document (solo in memoria, mai salvato su disco, D7).
+ */
+export type ResolvedClient = {
+  readonly clientId: string;
+  readonly clientName: string | undefined;
+  readonly redirectUris: readonly string[];
+};
+
+/** Voce della cache dei Client ID Metadata Document. */
+export type MetadataCacheRecord = {
+  readonly client: ResolvedClient;
+  /** Millisecondi epoch. */
+  readonly expiresAt: number;
+};
+
+/** Recupero HTTP del documento di metadati: `fetch` iniettabile, default `globalThis.fetch`. */
+export type MetadataFetch = (url: string, init: RequestInit) => Promise<Response>;
+
 export type OAuthContext = {
   readonly config: Config;
   readonly store: StateManager;
@@ -42,6 +63,12 @@ export type OAuthContext = {
   readonly codes: Map<string, AuthorizationCodeRecord>;
   /** Consensi in attesa, per token CSRF. */
   readonly consents: Map<string, ConsentRecord>;
+  /** Recupero dei Client ID Metadata Document (D7). */
+  readonly fetchMetadata: MetadataFetch;
+  /** Documenti già letti, per URL: 10 minuti, al massimo 50 voci. */
+  readonly metadataCache: Map<string, MetadataCacheRecord>;
+  /** Limite dei recuperi di documenti per IP. Conta i recuperi, non solo i fallimenti. */
+  readonly metadataFetchLimiter: RateLimiter;
 };
 
 /** Gestore di una rotta. La richiesta ha già il corpo letto dal router. */

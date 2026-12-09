@@ -13,6 +13,7 @@ import {
   TOKEN_BYTES,
 } from './constants.js';
 import type { OAuthContext } from './context.js';
+import { clientKnown } from './clients.js';
 
 /** Toglie dalla mappa le voci scadute: così non cresce senza fine. */
 export const pruneExpired = <T extends { readonly expiresAt: number }>(records: Map<string, T>, now: number): void => {
@@ -74,8 +75,10 @@ export const rotateRefreshToken = async (
   const outcome = { rotated: false };
   await ctx.store.update((state) => {
     const current = state.refreshTokens.find((record) => record.hash === presentedHash);
-    const clientKnown = state.clients.some((client) => client.clientId === clientId);
-    if (current === undefined || current.clientId !== clientId || current.expiresAt <= now || !clientKnown) {
+    if (current === undefined || current.clientId !== clientId || current.expiresAt <= now) {
+      return state;
+    }
+    if (!clientKnown(state.clients, clientId)) {
       return state;
     }
     outcome.rotated = true;

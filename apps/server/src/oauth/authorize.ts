@@ -3,7 +3,8 @@
  *
  * Due classi di errore, come chiede la RFC 6749 §4.1.2.1:
  * - client o redirect_uri non validi: pagina di errore, MAI redirect (anti open redirect);
- * - tutto il resto: redirect 302 verso il redirect_uri registrato, con `error` e `state`.
+ * - tutto il resto: redirect 302 verso il redirect_uri richiesto, con `error`, `iss` (RFC 9207)
+ *   e `state`.
  *
  * Flusso: `/authorize` valida e avvia il login Authentik (purpose `claude-authorize`). Dopo il
  * login, la continuazione mostra la pagina di consenso con un token CSRF monouso. Solo il POST
@@ -11,6 +12,7 @@
  */
 import type { ClaudeAuthorizePayload, OidcContinuation, OidcIdentity } from '../oidc/index.js';
 import { randomBase64Url, sha256Hex } from '../crypto.js';
+import type { RequestContext } from '../http/types.js';
 import {
   AUTHORIZATION_CODE_BYTES,
   AUTHORIZATION_CODE_TTL_MS,
@@ -20,12 +22,17 @@ import {
   DECISION_ALLOW,
   DECISION_DENY,
   ERROR_ACCESS_DENIED,
+  ISS_PARAM,
   RESPONSE_TYPE_CODE,
+  STATE_PARAM,
 } from './constants.js';
 import type { OAuthContext, Route } from './context.js';
+import { resolveClient } from './clients.js';
+import { verifiedHostOf } from './client-metadata.js';
 import { consentPageResponse, errorPageResponse } from './html.js';
 import { isPkceValue, isRepeated, singleValue } from './params.js';
 import { redirectResponse } from './responses.js';
+import { isLoopbackUri, redirectUriMatches } from './redirect-uri.js';
 import { pruneExpired } from './tokens.js';
 import { byMethod } from './route.js';
 
@@ -33,18 +40,26 @@ const SINGLE_VALUED_PARAMS: readonly string[] = [
   'response_type',
   'code_challenge',
   'code_challenge_method',
-  'state',
+  STATE_PARAM,
   'resource',
 ];
 
 const UNNAMED_USER = 'utente Authentik';
+// Titoli delle pagine di errore: in minuscolo, come le altre frasi dell'interfaccia.
+const INVALID_REQUEST_TITLE = 'richiesta non valida';
+const CONSENT_EXPIRED_TITLE = 'richiesta scaduta';
+const RATE_LIMITED_TITLE = 'troppe richieste';
 const CONSENT_EXPIRED_MESSAGE = 'richiesta scaduta: riprova il collegamento da Claude';
 const INVALID_DECISION_MESSAGE = 'richiesta non valida: riprova il collegamento da Claude';
 const ACCESS_DENIED_DESCRIPTION = "l'utente ha negato l'accesso";
+const UNREGISTERED_MESSAGE =
+  "Il client o l'indirizzo di ritorno non sono registrati. L'autorizzazione non può proseguire.";
+const RATE_LIMITED_MESSAGE = 'Troppi client da verificare in poco tempo: riprova tra un minuto.';
 
 type AuthorizeCheck =
   | { readonly kind: 'ok'; readonly request: ClaudeAuthorizePayload }
   | { readonly kind: 'unregistered' }
+  | { readonly kind: 'rate-limited' }
   | {
       readonly kind: 'redirect-error';
       readonly redirectUri: string;
@@ -54,16 +69,24 @@ type AuthorizeCheck =
     };
 
 /** Valida i parametri nell'ordine di docs/SERVER.md §5.3. */
-const checkAuthorizeRequest = async (ctx: OAuthContext, params: URLSearchParams): Promise<AuthorizeCheck> => {
+const checkAuthorizeRequest = async (
+  ctx: OAuthContext,
+  params: URLSearchParams,
+  requestContext: RequestContext,
+): Promise<AuthorizeCheck> => {
   const clientId = singleValue(params, 'client_id');
   const redirectUri = singleValue(params, 'redirect_uri');
   if (clientId === undefined || redirectUri === undefined) return { kind: 'unregistered' };
 
-  const state = await ctx.store.read();
-  const client = state.clients.find((candidate) => candidate.clientId === clientId);
-  if (client === undefined || !client.redirectUris.includes(redirectUri)) return { kind: 'unregistered' };
+  const lookup = await resolveClient(ctx, clientId, requestContext.clientIp);
+  if (lookup.kind === 'rate-limited') return { kind: 'rate-limited' };
+  if (lookup.kind === 'unknown') return { kind: 'unregistered' };
+  const client = lookup.client;
+  if (!client.redirectUris.some((registered) => redirectUriMatches(registered, redirectUri))) {
+    return { kind: 'unregistered' };
+  }
 
-  const stateValue = singleValue(params, 'state');
+  const stateValue = singleValue(params, STATE_PARAM);
   const redirectError = (error: string, description: string): AuthorizeCheck => ({
     kind: 'redirect-error',
     redirectUri,
@@ -92,36 +115,37 @@ const checkAuthorizeRequest = async (ctx: OAuthContext, params: URLSearchParams)
     return redirectError('invalid_target', 'resource non corrisponde a questo server');
   }
 
+  // `scope` è facoltativo e i valori sconosciuti si ignorano (D5): il connettore concede sempre webeep:read.
   return {
     kind: 'ok',
     request: { clientId, clientName: client.clientName, redirectUri, codeChallenge, resource, state: stateValue },
   };
 };
 
-const rejectionResponse = (check: Exclude<AuthorizeCheck, { readonly kind: 'ok' }>): Response => {
-  if (check.kind === 'unregistered') {
-    return errorPageResponse(
-      400,
-      'Richiesta non valida',
-      "Il client o l'indirizzo di ritorno non sono registrati. L'autorizzazione non può proseguire.",
-    );
-  }
-  const location = new URL(check.redirectUri);
-  location.searchParams.append('error', check.error);
-  location.searchParams.append('error_description', check.description);
-  if (check.state !== undefined) location.searchParams.append('state', check.state);
+/**
+ * Redirect verso il redirect_uri richiesto, con i campi dati, `iss` (RFC 9207, D4) e, se
+ * presente, `state`. `iss` è sempre l'URL pubblico del server.
+ */
+const redirectTo = (
+  ctx: OAuthContext,
+  redirectUri: string,
+  state: string | undefined,
+  fields: readonly (readonly [name: string, value: string])[],
+): Response => {
+  const location = new URL(redirectUri);
+  fields.forEach(([name, value]) => location.searchParams.append(name, value));
+  location.searchParams.append(ISS_PARAM, ctx.config.publicUrl);
+  if (state !== undefined) location.searchParams.append(STATE_PARAM, state);
   return redirectResponse(location.toString());
 };
 
-/** Redirect verso il redirect_uri registrato con i campi dati e, se presente, `state`. */
-const redirectWithFields = (
-  params: ClaudeAuthorizePayload,
-  fields: readonly (readonly [name: string, value: string])[],
-): Response => {
-  const location = new URL(params.redirectUri);
-  fields.forEach(([name, value]) => location.searchParams.append(name, value));
-  if (params.state !== undefined) location.searchParams.append('state', params.state);
-  return redirectResponse(location.toString());
+const rejectionResponse = (ctx: OAuthContext, check: Exclude<AuthorizeCheck, { readonly kind: 'ok' }>): Response => {
+  if (check.kind === 'unregistered') return errorPageResponse(400, INVALID_REQUEST_TITLE, UNREGISTERED_MESSAGE);
+  if (check.kind === 'rate-limited') return errorPageResponse(429, RATE_LIMITED_TITLE, RATE_LIMITED_MESSAGE);
+  return redirectTo(ctx, check.redirectUri, check.state, [
+    ['error', check.error],
+    ['error_description', check.description],
+  ]);
 };
 
 /** Nome mostrato nel consenso: quello Authentik, altrimenti l'email, altrimenti un testo di ripiego. */
@@ -138,18 +162,21 @@ export const createConsentContinuation =
     const now = Date.now();
     pruneExpired(ctx.consents, now);
     ctx.consents.set(consentToken, { params: payload, expiresAt: now + CONSENT_TTL_MS });
+    const redirect = new URL(payload.redirectUri);
     return consentPageResponse(200, {
       clientName: payload.clientName,
-      redirectHost: new URL(payload.redirectUri).host,
+      redirectHost: redirect.host,
+      redirectOrigin: redirect.origin,
+      isLoopback: isLoopbackUri(payload.redirectUri),
+      verifiedClientHost: verifiedHostOf(payload.clientId),
       userLabel: userLabel(identity),
       consentToken,
-      redirectOrigin: new URL(payload.redirectUri).origin,
     });
   };
 
-const authorizeGet: Route = async (ctx, request) => {
-  const check = await checkAuthorizeRequest(ctx, new URL(request.url).searchParams);
-  if (check.kind !== 'ok') return rejectionResponse(check);
+const authorizeGet: Route = async (ctx, request, requestContext) => {
+  const check = await checkAuthorizeRequest(ctx, new URL(request.url).searchParams, requestContext);
+  if (check.kind !== 'ok') return rejectionResponse(ctx, check);
   return ctx.oidc.startLogin('claude-authorize', check.request);
 };
 
@@ -163,17 +190,17 @@ const consentPost: Route = async (ctx, request) => {
   const record = token === undefined ? undefined : ctx.consents.get(token);
   if (token !== undefined) ctx.consents.delete(token);
   if (record === undefined || record.expiresAt <= Date.now()) {
-    return errorPageResponse(400, 'Richiesta scaduta', CONSENT_EXPIRED_MESSAGE);
+    return errorPageResponse(400, CONSENT_EXPIRED_TITLE, CONSENT_EXPIRED_MESSAGE);
   }
 
   const decision = singleValue(params, 'decision');
   if (decision !== DECISION_ALLOW && decision !== DECISION_DENY) {
-    return errorPageResponse(400, 'Richiesta non valida', INVALID_DECISION_MESSAGE);
+    return errorPageResponse(400, INVALID_REQUEST_TITLE, INVALID_DECISION_MESSAGE);
   }
 
   const authorized = record.params;
   if (decision === DECISION_DENY) {
-    return redirectWithFields(authorized, [
+    return redirectTo(ctx, authorized.redirectUri, authorized.state, [
       ['error', ERROR_ACCESS_DENIED],
       ['error_description', ACCESS_DENIED_DESCRIPTION],
     ]);
@@ -190,7 +217,7 @@ const consentPost: Route = async (ctx, request) => {
     resource: authorized.resource,
     expiresAt: now + AUTHORIZATION_CODE_TTL_MS,
   });
-  return redirectWithFields(authorized, [['code', code]]);
+  return redirectTo(ctx, authorized.redirectUri, authorized.state, [['code', code]]);
 };
 
 export const authorizeRoute: Route = byMethod([['GET', authorizeGet]]);
