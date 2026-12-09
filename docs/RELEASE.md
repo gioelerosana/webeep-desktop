@@ -106,12 +106,21 @@ e il secondo richiama [`release.yml`](../.github/workflows/release.yml).
      installer Windows NSIS. Nessuna firma del codice.
    - `release`: crea la GitHub Release con titolo `WeBeep Desktop vX.Y.Z`, note generate
      dai commit e gli artefatti.
-   - `docker`: dopo `verify`, in parallelo a `build`. Costruisce l'immagine di `apps/server/Dockerfile`
-     (solo `linux/amd64`) e la pubblica su GHCR come
+   - `docker`: dopo `verify`, in parallelo a `build`. Richiama [`docker.yml`](../.github/workflows/docker.yml)
+     con il tag della release. L'immagine di `apps/server/Dockerfile` è multi-arch
+     (`linux/amd64` e `linux/arm64`) e va su GHCR come
      `ghcr.io/gioelerosana/webeep-server:<versione>` e `ghcr.io/gioelerosana/webeep-server:latest`.
      Parte solo con un tag (richiamo da `release-manual` o push di un tag `v*`), non con un lancio
      manuale su un branch. Il pacchetto è privato e il workflow non ne cambia la visibilità: chi lo
      usa fa `docker login ghcr.io` (vedi [deploy/README.md](../deploy/README.md)).
+
+### Ripubblicare l'immagine Docker
+
+Per rifare l'immagine di una release già uscita (per esempio dopo una modifica al Dockerfile):
+Actions → **Docker** → Run workflow, con `tag` uguale al tag della release (es. `v26.5.0`).
+Il workflow ricostruisce l'immagine dal codice di quel tag, senza toccare la GitHub Release.
+`latest` si sposta solo se il tag è l'ultima release: ripubblicare una versione vecchia non
+riporta indietro `latest`.
 
 Il `release.yml` è richiamato direttamente e non parte dal push del tag. Il motivo: un push
 fatto con il `GITHUB_TOKEN` non fa partire altri workflow. Le release sono serializzate:

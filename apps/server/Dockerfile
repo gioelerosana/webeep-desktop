@@ -32,6 +32,9 @@ RUN pnpm --filter @webeep/server build
 # ---- Stadio finale: solo il bundle, senza node_modules né sorgenti ----
 FROM ${NODE_IMAGE} AS runtime
 
+# Collega l'immagine al repository che la produce (GHCR la mostra nella pagina del pacchetto).
+LABEL org.opencontainers.image.source="https://github.com/gioelerosana/webeep-desktop"
+
 ENV NODE_ENV=production \
     PORT=8787 \
     WEBEEP_DATA_DIR=/data

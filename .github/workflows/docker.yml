@@ -1,0 +1,97 @@
+# Immagine Docker del server privato (apps/server, docs/SERVER.md §8), multi-arch
+# (linux/amd64 e linux/arm64), pubblicata su GHCR con il numero di versione e, per l'ultima
+# release, `latest`.
+#
+# Parte in due modi:
+#   - richiamato da release.yml (job `docker`) con il tag appena rilasciato: è il percorso normale;
+#   - a mano da GitHub (Actions › Docker › Run workflow) con un tag di una release già uscita:
+#     serve a ripubblicare l'immagine (per esempio dopo una modifica al Dockerfile).
+#
+# Il checkout usa sempre il tag: l'immagine è costruita dal codice della release, non da main.
+name: Docker
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag di versione da costruire e pubblicare (es. v26.5.0)
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag di una release esistente da ripubblicare (es. v26.5.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/gioelerosana/webeep-server
+      TAG: ${{ inputs.tag }}
+    steps:
+      # fetch-tags: serve la lista di tutti i tag per capire qual è l'ultima release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      # Il tag deve avere la forma di una release (vXX.Y.Z): finisce nel nome dell'immagine.
+      # Regex: accetta `v26.5.0`, rifiuta `26.5.0` (senza v), `v26.5` e `main`.
+      - name: Tag di versione valido
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag non valido: «$TAG». Atteso un tag di release come v26.5.0."
+            exit 1
+          fi
+
+      # La versione dell'immagine è il tag senza «v» (es. v26.3.1 → 26.3.1).
+      # `latest` si sposta solo se il tag è l'ultima release: ripubblicare una release vecchia
+      # non deve riportare indietro l'immagine che i client ricevono come `latest`.
+      - name: Tag dell'immagine
+        id: meta
+        run: |
+          version="${TAG#v}"
+          latest_release="$(git tag -l 'v*' | sort -V | tail -n 1)"
+          tags="$IMAGE:$version"
+          if [ "$TAG" = "$latest_release" ]; then
+            tags="$tags"$'\n'"$IMAGE:latest"
+          else
+            echo "::notice::$TAG non è l'ultima release ($latest_release): il tag «latest» non viene spostato."
+          fi
+          {
+            echo "tags<<IMAGE_TAGS_EOF"
+            echo "$tags"
+            echo "IMAGE_TAGS_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # QEMU emula arm64 sul runner amd64: il build arm64 è più lento, ma è l'unico modo di
+      # ottenere l'immagine arm64 da un runner ubuntu-latest (amd64).
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: org.opencontainers.image.source=https://github.com/gioelerosana/webeep-desktop
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
