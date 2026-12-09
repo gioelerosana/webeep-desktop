@@ -4,11 +4,12 @@
  * stanno nello stato cifrato, sempre come hash.
  */
 import { randomBase64Url, sha256Hex } from '../crypto.js';
-import type { RefreshTokenRecord } from '../state/schema.js';
+import type { OAuthClient, RefreshTokenRecord, WebeepState } from '../state/schema.js';
 import {
   ACCESS_TOKEN_TTL_MS,
   BEARER_SCHEME,
   BEARER_SEPARATOR,
+  IDLE_CLIENT_TTL_MS,
   REFRESH_TOKEN_TTL_MS,
   TOKEN_BYTES,
 } from './constants.js';
@@ -24,6 +25,26 @@ export const pruneExpired = <T extends { readonly expiresAt: number }>(records: 
 
 const activeRefreshTokens = (records: readonly RefreshTokenRecord[], now: number): RefreshTokenRecord[] =>
   records.filter((record) => record.expiresAt > now);
+
+/**
+ * Pulizia pigra dello stato (docs/SERVER.md §5.2): toglie i refresh token scaduti e i client
+ * registrati inattivi. Un client è inattivo se non ha refresh token validi e il suo `createdAt`
+ * è più vecchio di 45 giorni. Il refresh token dura 30 giorni e ruota a ogni uso: un client
+ * usato di recente ha sempre un refresh token valido, quindi non viene mai eliminato.
+ * Restituisce lo stato invariato (stessa referenza) se non c'è nulla da togliere.
+ * Gli access token di un client inattivo non servono: durano 1 ora e nascono sempre insieme
+ * a un refresh token valido, che un client inattivo non ha.
+ */
+export const pruneStale = (state: WebeepState, now: number): WebeepState => {
+  const hasValidRefresh = (clientId: string): boolean =>
+    state.refreshTokens.some((record) => record.clientId === clientId && record.expiresAt > now);
+  const isIdle = (client: OAuthClient): boolean =>
+    now - client.createdAt > IDLE_CLIENT_TTL_MS && !hasValidRefresh(client.clientId);
+  const clients = state.clients.filter((client) => !isIdle(client));
+  const refreshTokens = activeRefreshTokens(state.refreshTokens, now);
+  if (clients.length === state.clients.length && refreshTokens.length === state.refreshTokens.length) return state;
+  return { ...state, clients, refreshTokens };
+};
 
 /** Valore del Bearer, con schema case-insensitive; null se l'header è assente o malformato. */
 const parseBearer = (header: string | null): string | null => {
@@ -48,13 +69,15 @@ export const issueRefreshToken = async (ctx: OAuthContext, clientId: string): Pr
   const token = randomBase64Url(TOKEN_BYTES);
   const hash = await sha256Hex(token);
   const now = Date.now();
-  await ctx.store.update((state) => ({
-    ...state,
-    refreshTokens: [
-      ...activeRefreshTokens(state.refreshTokens, now),
-      { hash, clientId, expiresAt: now + REFRESH_TOKEN_TTL_MS },
-    ],
-  }));
+  await ctx.store.update((state) =>
+    pruneStale(
+      {
+        ...state,
+        refreshTokens: [...state.refreshTokens, { hash, clientId, expiresAt: now + REFRESH_TOKEN_TTL_MS }],
+      },
+      now,
+    ),
+  );
   return token;
 };
 
@@ -82,13 +105,16 @@ export const rotateRefreshToken = async (
       return state;
     }
     outcome.rotated = true;
-    return {
-      ...state,
-      refreshTokens: [
-        ...activeRefreshTokens(state.refreshTokens, now).filter((record) => record.hash !== presentedHash),
-        { hash: nextHash, clientId, expiresAt: now + REFRESH_TOKEN_TTL_MS },
-      ],
-    };
+    return pruneStale(
+      {
+        ...state,
+        refreshTokens: [
+          ...state.refreshTokens.filter((record) => record.hash !== presentedHash),
+          { hash: nextHash, clientId, expiresAt: now + REFRESH_TOKEN_TTL_MS },
+        ],
+      },
+      now,
+    );
   });
   return outcome.rotated ? token : null;
 };
@@ -102,6 +128,13 @@ export const revokeRefreshToken = async (ctx: OAuthContext, hash: string): Promi
     ...current,
     refreshTokens: activeRefreshTokens(current.refreshTokens, now).filter((record) => record.hash !== hash),
   }));
+};
+
+/** Toglie dalla memoria gli access token dei client indicati (usato quando un client viene eliminato). */
+export const purgeAccessTokensOf = (ctx: OAuthContext, clientIds: readonly string[]): void => {
+  ctx.accessTokens.forEach((record, hash) => {
+    if (clientIds.includes(record.clientId)) ctx.accessTokens.delete(hash);
+  });
 };
 
 /** true se l'header porta un access token valido e non scaduto. */

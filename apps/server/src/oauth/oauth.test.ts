@@ -15,6 +15,12 @@ const REDIRECT_URI = 'http://localhost:3333/callback';
 const CLIENT_IP = '203.0.113.7';
 const STATE_VALUE = 'stato-di-prova';
 const CODE_TTL_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const IDLE_CLIENT_TTL_DAYS = 45;
+const REFRESH_TOKEN_TTL_DAYS = 30;
+const ROTATION_DAY = 20;
+const PAST_REFRESH_EXPIRY_DAY = REFRESH_TOKEN_TTL_DAYS + 1;
+const FIXED_NOW = Date.parse('2026-01-01T00:00:00Z');
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_TTL_MS = 3600 * 1000;
 const REGISTRATION_LIMIT = 50;
@@ -335,6 +341,68 @@ describe('OAuth', () => {
     it('rifiuta in registrazione uno schema non ammesso anche su localhost', async () => {
       const rejected = await send(jsonPost('/register', { redirect_uris: ['ftp://localhost/cb'] }));
       expect(rejected.status).toBe(400);
+    });
+  });
+
+  describe('scadenza dei client inattivi (docs/SERVER.md §5.2)', () => {
+    /** Orologio finto: solo `Date`, così le promesse e la crittografia restano reali. */
+    const setDay = (day: number): void => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(FIXED_NOW + day * DAY_MS);
+    };
+    const clientIds = async (): Promise<string[]> => (await store.read()).clients.map((client) => client.clientId);
+
+    it('elimina un client più vecchio di 45 giorni senza refresh token validi', async () => {
+      setDay(0);
+      const idle = await register();
+      setDay(IDLE_CLIENT_TTL_DAYS + 1);
+      const fresh = await register();
+      const ids = await clientIds();
+      expect(ids).not.toContain(idle);
+      expect(ids).toEqual([fresh]);
+    });
+
+    it('mantiene un client vecchio che ha un refresh token valido, e il token resta utilizzabile', async () => {
+      setDay(0);
+      const active = await register();
+      const pkce = pkcePair();
+      const issued = await jsonOf(await exchangeCode(active, await approve(active, pkce.challenge), pkce.verifier));
+      // L'uso a 20 giorni ruota il refresh token: il nuovo scade al giorno 50, oltre la soglia di 45.
+      setDay(ROTATION_DAY);
+      const rotated = await jsonOf(await refresh(active, stringField(issued, 'refresh_token')));
+      setDay(IDLE_CLIENT_TTL_DAYS + 1);
+      await register();
+      expect(await clientIds()).toContain(active);
+      expect((await jsonOf(await refresh(active, stringField(rotated, 'refresh_token')))).error).toBeUndefined();
+    });
+
+    it('mantiene un client recente anche senza token', async () => {
+      setDay(0);
+      const recent = await register();
+      setDay(IDLE_CLIENT_TTL_DAYS - 1);
+      await register();
+      expect(await clientIds()).toContain(recent);
+    });
+
+    it('rimuove i refresh token scaduti alla registrazione e all\'emissione di token', async () => {
+      setDay(0);
+      const first = await register();
+      const pkce = pkcePair();
+      const firstTokens = await jsonOf(await exchangeCode(first, await approve(first, pkce.challenge), pkce.verifier));
+      // Oltre i 30 giorni il refresh token di `first` è scaduto, ma il client è ancora recente (31 < 45).
+      setDay(PAST_REFRESH_EXPIRY_DAY);
+      await register();
+      expect((await store.read()).refreshTokens).toHaveLength(0);
+      expect(await clientIds()).toContain(first);
+      expect((await jsonOf(await refresh(first, stringField(firstTokens, 'refresh_token')))).error).toBe('invalid_grant');
+
+      // Stesso effetto quando un altro client riceve un token: la pulizia gira anche lì.
+      const second = await register();
+      const secondPkce = pkcePair();
+      const secondTokens = await jsonOf(await exchangeCode(second, await approve(second, secondPkce.challenge), secondPkce.verifier));
+      const refreshTokens = (await store.read()).refreshTokens;
+      expect(refreshTokens.map((record) => record.clientId)).toEqual([second]);
+      expect((await jsonOf(await refresh(second, stringField(secondTokens, 'refresh_token')))).error).toBeUndefined();
     });
   });
 

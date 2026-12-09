@@ -23,6 +23,7 @@ import type { Route } from './context.js';
 import { isAllowedRedirectUri } from './redirect-uri.js';
 import { normalizeName, readJsonBody } from './params.js';
 import { oauthError } from './responses.js';
+import { purgeAccessTokensOf, pruneStale } from './tokens.js';
 
 const registrationSchema = z.object({
   client_name: z.string().max(MAX_CLIENT_NAME_LENGTH).optional(),
@@ -71,18 +72,18 @@ export const registerRoute: Route = async (ctx, request) => {
 
   // Ids dei client eliminati per superare il tetto: serve dopo l'update per ripulire la memoria.
   const outcome: { evicted: readonly string[] } = { evicted: [] };
+  // Prima si tolgono i client inattivi (docs/SERVER.md §5.2), poi si applica il tetto.
   await ctx.store.update((state) => {
-    const evicted = selectEvictions(state.clients, state.refreshTokens, now);
+    const fresh = pruneStale(state, now);
+    const evicted = selectEvictions(fresh.clients, fresh.refreshTokens, now);
     outcome.evicted = evicted;
     return {
-      ...state,
-      clients: [...state.clients.filter((known) => !evicted.includes(known.clientId)), client],
-      refreshTokens: state.refreshTokens.filter((record) => !evicted.includes(record.clientId)),
+      ...fresh,
+      clients: [...fresh.clients.filter((known) => !evicted.includes(known.clientId)), client],
+      refreshTokens: fresh.refreshTokens.filter((record) => !evicted.includes(record.clientId)),
     };
   });
-  ctx.accessTokens.forEach((record, hash) => {
-    if (outcome.evicted.includes(record.clientId)) ctx.accessTokens.delete(hash);
-  });
+  purgeAccessTokensOf(ctx, outcome.evicted);
 
   return jsonResponse(201, {
     client_id: clientId,

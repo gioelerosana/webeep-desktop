@@ -17,6 +17,12 @@ const REFRESH_TOKEN_TTL_DAYS = 30;
 export const REFRESH_TOKEN_TTL_MS =
   REFRESH_TOKEN_TTL_DAYS * HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MS_PER_SECOND;
 
+// Client registrato inattivo: senza refresh token validi e più vecchio di 45 giorni, viene
+// eliminato alla prossima registrazione o emissione di token (docs/SERVER.md §5.2).
+const IDLE_CLIENT_TTL_DAYS = 45;
+export const IDLE_CLIENT_TTL_MS =
+  IDLE_CLIENT_TTL_DAYS * HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MS_PER_SECOND;
+
 // Codice di autorizzazione: 60 secondi, monouso.
 export const AUTHORIZATION_CODE_TTL_MS = SECONDS_PER_MINUTE * MS_PER_SECOND;
 

@@ -432,6 +432,14 @@ Successo, 201 `application/json`:
 - Limite di 50 client registrati. Quando una registrazione porta il numero oltre 50, si
   eliminano prima i client senza refresh token validi (dal più vecchio per `createdAt`),
   poi i più vecchi in assoluto, insieme ai loro refresh token. Lo stato viene scritto su disco.
+  Il client appena registrato non viene mai espulso.
+- Scadenza per inattività a 45 giorni. Un client registrato senza refresh token validi e con
+  `createdAt` più vecchio di 45 giorni viene eliminato. Insieme si tolgono i refresh token
+  scaduti di tutti i client. Il refresh token dura 30 giorni e ruota a ogni uso, quindi un
+  client usato di recente ha sempre un refresh token valido e non rientra in questa regola.
+  La pulizia è pigra: gira a ogni registrazione e a ogni emissione di token (grant
+  `authorization_code` e `refresh_token`), nella stessa scrittura dello stato che quelle
+  operazioni fanno comunque, quindi non aggiunge scritture.
 - Motivo del limite alto: Gemini CLI si ri-registra a ogni autenticazione e con un limite
   basso avrebbe fatto uscire il client Claude. I client Client ID Metadata Document non
   entrano nel conteggio (sezione 5.8).
@@ -893,7 +901,7 @@ Ordine per il primo collegamento:
 | Redirect OAuth verso siti terzi | `redirect_uri` solo per corrispondenza con quelli registrati o del documento CIMD. Per il loopback la porta è libera, ma host solo `localhost`, `127.0.0.1` o `[::1]` (sezione 5.3). |
 | Intercettazione del codice di autorizzazione | PKCE S256 obbligatorio; codice monouso valido 60 secondi. Un processo locale che riceve il codice non può scambiarlo senza il `code_verifier`. |
 | Mix-up tra authorization server | Parametro `iss` (RFC 9207) su ogni redirect di `/authorize` e `/authorize/consent` (sezione 5.3). |
-| Registrazione massiva di client | DCR aperto ma con limite di 50 client e espulsione (sezione 5.2); nessun token è emesso senza consenso esplicito dell'utente. I CIMD non sono salvati e non occupano il limite. |
+| Registrazione massiva di client | DCR aperto ma con limite di 50 client, espulsione e scadenza per inattività a 45 giorni (sezione 5.2); nessun token è emesso senza consenso esplicito dell'utente. I CIMD non sono salvati e non occupano il limite. |
 | SSRF tramite recupero dei CIMD | L'URL lo sceglie il client, il server lo recupera. Mitigazioni: solo `https`; niente IP letterali, `localhost`, `.local`, `.internal`, `.localhost`; `redirect: 'error'`; timeout di 5 secondi; corpo massimo 64 KB; JSON validato con zod; cache di 10 minuti; massimo 10 recuperi al minuto per IP. Rischio residuo: un nome pubblico che risolve su indirizzi privati (DNS rebinding) non è filtrabile con le sole Web API. La mitigazione è la rete del container (sezione 8). |
 | Nome dichiarato da un CIMD | Il documento dichiara il nome del client. La pagina di consenso mostra il nome con l'host verificato: l'host prova chi ospita il documento, non chi usa il client. |
 | Scritture su WeBeep | Nessun tool di scrittura; il nucleo usa solo le funzioni di lettura (più `getSiteInfo`). |
@@ -1042,14 +1050,21 @@ Decisioni prese nella v2, da confermare o annullare:
 - output MCP solo JSON;
 - `server:link`, `server:cancel-link` e `server:unlink` in `WEB_UNAVAILABLE_CHANNELS`.
 
+Decisioni dell'utente (v3), già prese:
+
+- **CORS** con `Access-Control-Allow-Origin: *` sugli endpoint OAuth e su `/mcp`, senza
+  credenziali (sezione 7): accettabile perché non ci sono cookie.
+- **Rischio residuo di DNS rebinding** nel recupero dei Client ID Metadata Document (sezione 9):
+  accettato. La mitigazione resta la rete del container (sezione 8).
+- **Limite di 50 client registrati** con espulsione prima dei client senza refresh token
+  validi (sezione 5.2). Il client appena registrato non viene mai espulso.
+- **Scadenza per inattività dei client a 45 giorni** (sezione 5.2): un client senza refresh
+  token validi e più vecchio di 45 giorni viene eliminato con i suoi refresh token scaduti.
+
 Decisioni prese nella v3, da confermare o annullare:
 
-- **CORS** con `Access-Control-Allow-Origin: *` sui percorsi OAuth e MCP, senza credenziali
-  (sezione 7): accettabile perché non ci sono cookie.
 - **Client ID Metadata Documents** (sezione 5.8): supportati, con cache di 10 minuti, limite
   di 10 recuperi al minuto per IP, nessun salvataggio su disco.
-- **Limite di 50 client registrati** con espulsione prima dei client senza refresh token
-  validi (sezione 5.2).
 - **Scope unico `webeep:read`**: `scope` ignorato in `/authorize` e `/register`, risposta
   di `/token` con scope fisso (sezione 5.5).
 - **Parametro `iss`** su ogni redirect di `/authorize` e `/authorize/consent` (sezione 5.3).
