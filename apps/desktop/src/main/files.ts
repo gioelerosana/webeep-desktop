@@ -2,7 +2,7 @@
  * Download dei file dei corsi.
  *
  * - `openFile` scarica nella cache dell'app e apre con l'applicazione predefinita;
- * - `downloadFile` salva in `<downloadDir>/<corso>/<sezione>/<file>`.
+ * - `downloadFile` salva in `<downloadDir>/<corso>/[<sezione>/][<cartella>/][<sottocartelle>/]<file>`.
  *
  * Scrittura atomica: si scarica in un `.part` accanto alla destinazione e si
  * rinomina solo a download completo, così un file interrotto non sostituisce
@@ -13,13 +13,14 @@
  * sta in `@webeep/moodle-api`; qui restano le parti Electron e il disco.
  */
 import { app, shell } from 'electron';
+import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
-import { fetchWebeepFile, isWebeepUrl, sanitizeSegment } from '@webeep/moodle-api';
+import { fetchWebeepFile, isWebeepUrl, sanitizePathSegments, sanitizeSegment } from '@webeep/moodle-api';
 import type { DownloadResult, FileRequest } from '../shared/ipc.js';
 import { getActiveToken } from './auth.js';
 import { getSettings } from './settings.js';
@@ -28,9 +29,15 @@ import { getSettings } from './settings.js';
 export { sanitizeSegment };
 
 const CACHE_FOLDER = 'file-cache';
+const CACHE_KEY_HASH_ALGORITHM = 'sha256';
+const CACHE_KEY_ENCODING = 'hex';
+/** Prefisso dell'hash dell'URL usato come cartella disambiguatrice in cache, per evitare collisioni tra file omonimi. */
+const CACHE_KEY_LENGTH = 16;
 const PART_SUFFIX = '.part';
 const MS_PER_SECOND = 1000;
 const IMAGE_CONTENT_TYPE_PREFIX = 'image/';
+const PARENT_DIR_PREFIX = '..';
+const OUTSIDE_DIR_MESSAGE = 'Percorso del file fuori dalla cartella consentita';
 
 export class InvalidFileRequestError extends Error {
   override readonly name = 'InvalidFileRequestError';
@@ -99,14 +106,53 @@ const ensureLocalCopy = async (file: FileRequest, destination: string): Promise<
   return { path: destination, downloaded: true };
 };
 
-const cachePathFor = (file: FileRequest): string =>
-  join(app.getPath('userData'), CACHE_FOLDER, sanitizeSegment(file.courseName), sanitizeSegment(file.fileName));
-
-const downloadPathFor = async (file: FileRequest): Promise<string> => {
-  const { downloadDir } = await getSettings();
-  const sectionSegments = file.sectionName ? [sanitizeSegment(file.sectionName)] : [];
-  return join(downloadDir, sanitizeSegment(file.courseName), ...sectionSegments, sanitizeSegment(file.fileName));
+/** Controllo difensivo di contenimento: `targetPath` deve ricadere strettamente dentro `baseDir`. */
+const isInsideDir = (baseDir: string, targetPath: string): boolean => {
+  const rel = relative(resolve(baseDir), resolve(targetPath));
+  return rel !== '' && rel !== PARENT_DIR_PREFIX && !rel.startsWith(`${PARENT_DIR_PREFIX}${sep}`) && !isAbsolute(rel);
 };
+
+const assertInsideDir = (baseDir: string, targetPath: string): string => {
+  if (!isInsideDir(baseDir, targetPath)) throw new InvalidFileRequestError(OUTSIDE_DIR_MESSAGE);
+  return resolve(targetPath);
+};
+
+const assertInsideAnyDir = (baseDirs: readonly string[], targetPath: string): string => {
+  if (!isAbsolute(targetPath)) throw new InvalidFileRequestError(OUTSIDE_DIR_MESSAGE);
+  const resolved = resolve(targetPath);
+  if (!baseDirs.some((baseDir) => isInsideDir(baseDir, resolved))) {
+    throw new InvalidFileRequestError(OUTSIDE_DIR_MESSAGE);
+  }
+  return resolved;
+};
+
+const optionalSegment = (value: string | undefined): readonly string[] => {
+  const trimmed = value?.trim();
+  return trimmed ? [sanitizeSegment(trimmed)] : [];
+};
+
+const fileDirectorySegments = (file: FileRequest): readonly string[] => [
+  sanitizeSegment(file.courseName),
+  ...optionalSegment(file.sectionName),
+  ...optionalSegment(file.folderName),
+  ...sanitizePathSegments(file.filePath),
+];
+
+const cacheRootDir = (): string => join(app.getPath('userData'), CACHE_FOLDER);
+
+const cacheKeyFor = (fileUrl: string): string =>
+  createHash(CACHE_KEY_HASH_ALGORITHM).update(fileUrl).digest(CACHE_KEY_ENCODING).slice(0, CACHE_KEY_LENGTH);
+
+const cachePathFor = (file: FileRequest): string => {
+  const root = cacheRootDir();
+  return assertInsideDir(
+    root,
+    join(root, ...fileDirectorySegments(file), cacheKeyFor(file.fileUrl), sanitizeSegment(file.fileName)),
+  );
+};
+
+const downloadPathFor = (downloadDir: string, file: FileRequest): string =>
+  assertInsideDir(downloadDir, join(downloadDir, ...fileDirectorySegments(file), sanitizeSegment(file.fileName)));
 
 export const openFile = async (file: FileRequest): Promise<void> => {
   const { path } = await ensureLocalCopy(file, cachePathFor(file));
@@ -114,8 +160,10 @@ export const openFile = async (file: FileRequest): Promise<void> => {
   if (failure) throw new Error(failure);
 };
 
-export const downloadFile = async (file: FileRequest): Promise<DownloadResult> =>
-  ensureLocalCopy(file, await downloadPathFor(file));
+export const downloadFile = async (file: FileRequest): Promise<DownloadResult> => {
+  const { downloadDir } = await getSettings();
+  return ensureLocalCopy(file, downloadPathFor(downloadDir, file));
+};
 
 /** Un file di WeBeep aperto in streaming, pronto da inoltrare a una risposta HTTP (modalità web). */
 export type WebeepFileStream = {
@@ -148,4 +196,8 @@ export const fetchWebeepImage = async (fileUrl: string): Promise<Response> =>
 export const openWebeepImage = async (fileUrl: string): Promise<WebeepFileStream> =>
   toWebeepFileStream(await fetchWebeepImage(fileUrl));
 
-export const revealFile = (path: string): void => shell.showItemInFolder(path);
+export const revealFile = async (path: string): Promise<void> => {
+  const { downloadDir } = await getSettings();
+  const safePath = assertInsideAnyDir([downloadDir, cacheRootDir()], path);
+  shell.showItemInFolder(safePath);
+};

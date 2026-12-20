@@ -4,6 +4,9 @@ import {
   fetchWebeepFile,
   InvalidWebeepUrlError,
   isWebeepUrl,
+  parseRelativePathSegments,
+  resolveModuleFilePath,
+  sanitizePathSegments,
   sanitizeSegment,
   toWebserviceUrl,
   UnsafeRedirectError,
@@ -28,7 +31,12 @@ const MAX_BYTES = 1024;
 const OVERSIZE_BYTES = 2048;
 const SEGMENT_LIMIT = 120;
 const LONG_NAME_LENGTH = 200;
+const PATH_DEPTH_LIMIT = 10;
+const OVER_DEPTH_COUNT = 14;
 const FALLBACK_SEGMENT = 'senza-nome';
+const MOD_FOLDER_BASE_URL = `${SITE_URL}/webservice/pluginfile.php/42/mod_folder/content/0`;
+const MOD_FOLDER_PUBLIC_BASE_URL = `${SITE_URL}/pluginfile.php/42/mod_folder/content/1`;
+const MOD_RESOURCE_SUBPATH_URL = `${SITE_URL}/webservice/pluginfile.php/42/mod_resource/content/1/Sottocartella/dispensa.pdf`;
 
 type RecordedCall = { readonly url: string; readonly init: RequestInit | undefined };
 
@@ -126,6 +134,166 @@ describe('sanitizeSegment', () => {
 
   it('limita la lunghezza del segmento', () => {
     expect(sanitizeSegment('a'.repeat(LONG_NAME_LENGTH))).toHaveLength(SEGMENT_LIMIT);
+  });
+
+  it('prefissa i nomi di dispositivo riservati su Windows, anche con estensione', () => {
+    expect(sanitizeSegment('CON')).toBe('_CON');
+    expect(sanitizeSegment('prn')).toBe('_prn');
+    expect(sanitizeSegment('AUX.txt')).toBe('_AUX.txt');
+    expect(sanitizeSegment('nul.pdf')).toBe('_nul.pdf');
+    expect(sanitizeSegment('COM1')).toBe('_COM1');
+    expect(sanitizeSegment('lpt9.tar.gz')).toBe('_lpt9.tar.gz');
+    expect(sanitizeSegment('CONSOLE')).toBe('CONSOLE');
+    expect(sanitizeSegment('COM10')).toBe('COM10');
+    expect(sanitizeSegment('LPT0')).toBe('LPT0');
+  });
+});
+
+describe('parseRelativePathSegments', () => {
+  it('restituisce un elenco vuoto per undefined, stringa vuota o root', () => {
+    expect(parseRelativePathSegments(undefined)).toEqual([]);
+    expect(parseRelativePathSegments('')).toEqual([]);
+    expect(parseRelativePathSegments('/')).toEqual([]);
+    expect(parseRelativePathSegments('   ')).toEqual([]);
+  });
+
+  it('estrae segmenti a uno o più livelli con separatori POSIX e Windows', () => {
+    expect(parseRelativePathSegments('/Settimana 1/')).toEqual(['Settimana 1']);
+    expect(parseRelativePathSegments('/Settimana 1/Esercizi/')).toEqual(['Settimana 1', 'Esercizi']);
+    expect(parseRelativePathSegments(' \\ Settimana 1 \\ Esercizi \\ PDF \\ ')).toEqual([
+      'Settimana 1',
+      'Esercizi',
+      'PDF',
+    ]);
+  });
+
+  it('scarta segmenti di traversal e riferimenti relativi', () => {
+    expect(parseRelativePathSegments('/../A/./B/')).toEqual(['A', 'B']);
+    expect(parseRelativePathSegments('..\\..\\segreto\\.\\file')).toEqual(['segreto', 'file']);
+    expect(parseRelativePathSegments('/.././..')).toEqual([]);
+  });
+});
+
+describe('resolveModuleFilePath', () => {
+  it('normalizza filepath a root, singolo livello, multi-livello e con traversal', () => {
+    expect(resolveModuleFilePath({ filepath: '/', filename: 'a.pdf' })).toBe('/');
+    expect(resolveModuleFilePath({ filepath: '', filename: 'a.pdf' })).toBe('/');
+    expect(resolveModuleFilePath({ filepath: undefined, filename: 'a.pdf' })).toBe('/');
+    expect(resolveModuleFilePath({ filepath: '/Settimana 1/', filename: 'a.pdf' })).toBe('/Settimana 1/');
+    expect(resolveModuleFilePath({ filepath: '/Settimana 1/Esercizi/', filename: 'a.pdf' })).toBe(
+      '/Settimana 1/Esercizi/',
+    );
+    expect(resolveModuleFilePath({ filepath: '/../A/./B/', filename: 'a.pdf' })).toBe('/A/B/');
+    expect(resolveModuleFilePath({ filepath: '..\\A\\B\\', filename: 'a.pdf' })).toBe('/A/B/');
+  });
+
+  it('usa filepath esplicito prima del fallback su fileurl', () => {
+    expect(
+      resolveModuleFilePath({
+        filepath: '/Cartella Esplicita/',
+        fileurl: `${MOD_FOLDER_BASE_URL}/Altra/slide.pdf`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/Cartella Esplicita/');
+  });
+
+  it('estrae le sottocartelle da fileurl di mod_folder quando filepath è assente, vuoto o root', () => {
+    expect(
+      resolveModuleFilePath({
+        filepath: undefined,
+        fileurl: `${MOD_FOLDER_BASE_URL}/Settimana1/slide.pdf?forcedownload=1`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/Settimana1/');
+    expect(
+      resolveModuleFilePath({
+        filepath: '',
+        fileurl: `${MOD_FOLDER_BASE_URL}/Settimana1/Esercizi/slide.pdf#page=2`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/Settimana1/Esercizi/');
+    expect(
+      resolveModuleFilePath({
+        filepath: '/',
+        fileurl: `${MOD_FOLDER_PUBLIC_BASE_URL}/Laboratorio/ParteA/codice.zip`,
+        filename: 'codice.zip',
+      }),
+    ).toBe('/Laboratorio/ParteA/');
+  });
+
+  it('decodifica percent-encoding con spazi e accenti e tollera encoding malformato', () => {
+    expect(
+      resolveModuleFilePath({
+        filepath: undefined,
+        fileurl: `${MOD_FOLDER_BASE_URL}/Settimana%201/Attivit%C3%A0%20di%20laboratorio/appunti.pdf?forcedownload=1`,
+        filename: 'appunti.pdf',
+      }),
+    ).toBe('/Settimana 1/Attività di laboratorio/');
+
+    expect(
+      resolveModuleFilePath({
+        filepath: '/',
+        fileurl: `${MOD_FOLDER_BASE_URL}/100%ZZ/Lezione%20%C3%A8/slide.pdf`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/100%ZZ/Lezione è/');
+  });
+
+  it('filtra traversal e segmenti vuoti nel fallback da fileurl e restituisce root per file nella root di mod_folder', () => {
+    expect(
+      resolveModuleFilePath({
+        filepath: undefined,
+        fileurl: `${MOD_FOLDER_BASE_URL}/../%2e%2e/A/./B/slide.pdf`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/A/B/');
+
+    expect(
+      resolveModuleFilePath({
+        filepath: undefined,
+        fileurl: `${MOD_FOLDER_BASE_URL}/slide.pdf?forcedownload=1`,
+        filename: 'slide.pdf',
+      }),
+    ).toBe('/');
+  });
+
+  it('non estrae falsi segmenti da URL di mod_resource', () => {
+    expect(
+      resolveModuleFilePath({
+        filepath: undefined,
+        fileurl: MOD_RESOURCE_SUBPATH_URL,
+        filename: 'dispensa.pdf',
+      }),
+    ).toBe('/');
+  });
+});
+
+describe('sanitizePathSegments', () => {
+  it('sanitizza caratteri illegali e rimuove segmenti di traversal', () => {
+    expect(sanitizePathSegments(undefined)).toEqual([]);
+    expect(sanitizePathSegments('/')).toEqual([]);
+    expect(sanitizePathSegments('/../Lezione 1: intro?/Esercizi*2026/./')).toEqual([
+      'Lezione 1_ intro_',
+      'Esercizi_2026',
+    ]);
+  });
+
+  it('limita la profondità massima del percorso', () => {
+    const deepSegments = Array.from({ length: OVER_DEPTH_COUNT }, (_value, index) => `livello-${index + 1}`);
+    const sanitized = sanitizePathSegments(`/${deepSegments.join('/')}/`);
+
+    expect(sanitized).toHaveLength(PATH_DEPTH_LIMIT);
+    expect(sanitized).toEqual(deepSegments.slice(0, PATH_DEPTH_LIMIT));
+  });
+
+  it('protegge dai nomi riservati Windows anche nelle sottocartelle', () => {
+    expect(sanitizePathSegments('/CON/nul.txt/COM1/lpt9.pdf/CONSOLE/')).toEqual([
+      '_CON',
+      '_nul.txt',
+      '_COM1',
+      '_lpt9.pdf',
+      'CONSOLE',
+    ]);
   });
 });
 

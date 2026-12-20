@@ -20,7 +20,20 @@ export {
 } from './endpoints.js';
 export { MoodleApiError, MoodleNetworkError, MoodleResponseShapeError, type MoodleErrorCode } from './errors.js';
 export { htmlToText } from './html.js';
-export { fetchWebeepFile, InvalidWebeepUrlError, isWebeepUrl, sanitizeSegment, toWebserviceUrl, UnsafeRedirectError, WebeepFileTooLargeError, type FetchWebeepFileOptions } from './files.js';
+export {
+  fetchWebeepFile,
+  InvalidWebeepUrlError,
+  isWebeepUrl,
+  parseRelativePathSegments,
+  resolveModuleFilePath,
+  sanitizePathSegments,
+  sanitizeSegment,
+  toWebserviceUrl,
+  UnsafeRedirectError,
+  WebeepFileTooLargeError,
+  type FetchWebeepFileOptions,
+  type ModuleFilePathInput,
+} from './files.js';
 export { toCoursePage, type CoursePageContent, type CoursePageContentFile } from './course-page.js';
 export { stripAuthTokens } from './sanitize.js';
 export { WEBEEP_SITE_URL } from './site.js';

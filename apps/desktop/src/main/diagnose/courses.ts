@@ -7,6 +7,8 @@
  * dei passi resta quello del corso vero.
  */
 import {
+  resolveModuleFilePath,
+  stripAuthTokens,
   WEBEEP_SITE_URL,
   type Course,
   type CourseModule,
@@ -80,8 +82,16 @@ const describeDescription = (description: string | undefined): string =>
 const describeContentLength = (content: unknown): string =>
   typeof content === 'string' ? String(content.length) : MISSING_VALUE_TYPE;
 
+/** Mostra il percorso risolto (e quello grezzo se differisce), ripulito da eventuali token. */
+const describeFilePath = (content: ModuleContent): string => {
+  const resolved = stripAuthTokens(resolveModuleFilePath(content));
+  const raw = content.filepath === undefined ? undefined : stripAuthTokens(content.filepath);
+  if (raw === undefined) return `${resolved} (grezzo: ${MISSING_VALUE_TYPE})`;
+  return raw === resolved ? resolved : `${resolved} (grezzo: ${raw})`;
+};
+
 const describeContent = (content: ModuleContent): string =>
-  `${content.type} | file: ${content.filename} | mimetype: ${content.mimetype ?? MISSING_VALUE_TYPE} | fileurl: ${describeUrl(content.fileurl)}`;
+  `${content.type} | file: ${content.filename} | filepath: ${describeFilePath(content)} | mimetype: ${content.mimetype ?? MISSING_VALUE_TYPE} | fileurl: ${describeUrl(content.fileurl)}`;
 
 const describeModule = (module: CourseModule): readonly string[] => [
   `${ITEM_INDENT}- id ${module.id} | ${module.modname} | "${module.name}" | descrizione: ${describeDescription(module.description)} | url: ${describeUrl(module.url)}`,
