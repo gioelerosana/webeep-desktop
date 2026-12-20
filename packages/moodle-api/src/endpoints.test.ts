@@ -12,8 +12,10 @@ import {
   markNotificationRead,
   setCourseFavourite,
 } from './endpoints.js';
+import { resolveModuleFilePath } from './files.js';
 import actionEventsFixture from './__fixtures__/action-events.json';
 import courseContentsFixture from './__fixtures__/course-contents.json';
+import courseContentsFolderSubfoldersFixture from './__fixtures__/course-contents-folder-subfolders.json';
 import courseContentsNullFilepathFixture from './__fixtures__/course-contents-null-filepath.json';
 import coursesFixture from './__fixtures__/courses-by-timeline.json';
 import notificationsFixture from './__fixtures__/popup-notifications.json';
@@ -54,6 +56,7 @@ const SET_FAVOURITE_WARNING_CODE = 'invalidcourse';
 const SET_FAVOURITE_WARNING_MESSAGE = 'Corso non trovato o non accessibile';
 const MOODLE_TRUE = '1';
 const MOODLE_FALSE = '0';
+const NESTED_FOLDER_FILE_COUNT = 5;
 
 type RecordedRequest = { readonly url: string; readonly init: RequestInit };
 
@@ -180,6 +183,24 @@ describe('getCourseContents', () => {
     expect(sections).toHaveLength(1);
     expect(resource?.contents[0]).toMatchObject({ filename: 'appunti-esempio.pdf', filepath: undefined });
     expect(folder?.contents[0]).toMatchObject({ filename: 'slide-esempio.pptx', filepath: undefined });
+  });
+
+  it('preserva sottocartelle annidate e file omonimi in un modulo folder, incluso il fallback da fileurl', async () => {
+    const { client } = clientWith(courseContentsFolderSubfoldersFixture);
+
+    const sections = await getCourseContents(client, COURSE_ID);
+    const folder = sections[0]?.modules[0];
+    const contents = folder?.contents ?? [];
+
+    expect(folder?.modname).toBe('folder');
+    expect(contents).toHaveLength(NESTED_FOLDER_FILE_COUNT);
+    expect(contents.map((file) => ({ filename: file.filename, path: resolveModuleFilePath(file) }))).toEqual([
+      { filename: 'programma.pdf', path: '/' },
+      { filename: 'esercizi.pdf', path: '/Settimana 1/' },
+      { filename: 'esercizi.pdf', path: '/Settimana 1/Soluzioni/' },
+      { filename: 'esercizi.pdf', path: '/Settimana 2/' },
+      { filename: 'appunti.pdf', path: '/Settimana 2/Extra à/' },
+    ]);
   });
 });
 

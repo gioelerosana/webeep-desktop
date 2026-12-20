@@ -14,7 +14,7 @@ import { QueryErrorState } from '../../components/QueryErrorState';
 import { Page } from '../../layout/Page';
 import { parseCourseName } from '../../lib/format';
 import { useCourseContents, useCourses } from '../../lib/queries';
-import { buildModuleLocations, buildSectionViews } from './courseContent';
+import { buildModuleLocations, buildSectionViews, normalizeQuery } from './courseContent';
 import { CourseHeader } from './CourseHeader';
 import { CoursePageView } from './CoursePageView';
 import { CourseSections } from './CourseSections';
@@ -29,6 +29,7 @@ export type CourseViewProps = {
 };
 
 const NO_SECTIONS: readonly CourseSection[] = [];
+const EMPTY_QUERY_LENGTH = 0;
 
 export const CourseView = ({ courseId, moduleId }: CourseViewProps): ReactNode => {
   // Tutti i corsi, non solo quelli in corso: si può aprire anche un corso concluso.
@@ -41,6 +42,7 @@ export const CourseView = ({ courseId, moduleId }: CourseViewProps): ReactNode =
   const [query, setQuery] = useState('');
   const [openPageId, setOpenPageId] = useState<number | null>(null);
   const sections = contents.data ?? NO_SECTIONS;
+  const hasQuery = normalizeQuery(query).length > EMPTY_QUERY_LENGTH;
   const views = useMemo(() => buildSectionViews(sections, query), [sections, query]);
   const locations = useMemo(() => buildModuleLocations(sections), [sections]);
   const jump = useModuleJump(sections, moduleId, setOpenPageId);
@@ -106,6 +108,7 @@ export const CourseView = ({ courseId, moduleId }: CourseViewProps): ReactNode =
         <CourseSections
           views={views}
           query={query}
+          hasQuery={hasQuery}
           locations={locations}
           fileActions={fileActions}
           onOpenPage={setOpenPageId}

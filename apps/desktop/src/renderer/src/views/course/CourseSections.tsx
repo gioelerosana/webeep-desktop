@@ -11,6 +11,8 @@ export type CourseSectionsProps = {
   readonly views: readonly CourseSectionView[];
   /** Filtro scritto dall'utente, così lo stato vuoto può nominarlo. */
   readonly query: string;
+  /** Vero quando la query contiene testo utile: cartelle e sottocartelle si espandono sui risultati. */
+  readonly hasQuery: boolean;
   /** Tutti i moduli del corso: servono a risolvere i link interni dell'HTML. */
   readonly locations: readonly ModuleLocation[];
   readonly fileActions: CourseFileActions;
@@ -29,6 +31,7 @@ export type CourseSectionsProps = {
 export const CourseSections = ({
   views,
   query,
+  hasQuery,
   locations,
   fileActions,
   onOpenPage,
@@ -70,6 +73,7 @@ export const CourseSections = ({
           onOpenPage={onOpenPage}
           renderLink={linkRendererFor(view.name)}
           defaultExpanded={defaultExpandedSectionId === undefined || defaultExpandedSectionId === view.id}
+          hasQuery={hasQuery}
           highlightedModuleId={highlightedModuleId}
           highlightedRowRef={highlightedRowRef}
         />

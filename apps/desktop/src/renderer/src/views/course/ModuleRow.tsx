@@ -17,10 +17,19 @@ export type ModuleRowProps = {
   readonly fileActions: CourseFileActions;
   readonly onOpenPage: (moduleId: number) => void;
   readonly renderLink: RichLinkRenderer;
+  /** Vero quando il filtro materiali è attivo: le cartelle si aprono per mostrare i risultati. */
+  readonly hasQuery?: boolean;
 };
 
 /** Una riga di modulo: il componente dipende dal tipo già classificato in `courseContent.ts`. */
-export const ModuleRow = ({ row, sectionName, fileActions, onOpenPage, renderLink }: ModuleRowProps): ReactNode => {
+export const ModuleRow = ({
+  row,
+  sectionName,
+  fileActions,
+  onOpenPage,
+  renderLink,
+  hasQuery = false,
+}: ModuleRowProps): ReactNode => {
   if (row.kind === 'label') {
     return (
       <div className={LABEL_ROW_CLASS}>
@@ -42,5 +51,13 @@ export const ModuleRow = ({ row, sectionName, fileActions, onOpenPage, renderLin
       />
     );
   }
-  return <FolderRow module={row.module} files={row.files} sectionName={sectionName} fileActions={fileActions} />;
+  return (
+    <FolderRow
+      module={row.module}
+      tree={row.tree}
+      sectionName={sectionName}
+      fileActions={fileActions}
+      forceExpanded={hasQuery}
+    />
+  );
 };

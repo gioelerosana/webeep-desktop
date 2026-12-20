@@ -23,7 +23,16 @@ const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]
 // Redirect seguiti a mano: più di così è un loop o un comportamento anomalo, si interrompe.
 const MAX_REDIRECTS = 5;
 const MAX_SEGMENT_LENGTH = 120;
+// Profondità massima di sottocartelle accettata: previene percorsi eccessivamente annidati su disco.
+const MAX_PATH_DEPTH = 10;
 const FALLBACK_SEGMENT = 'senza-nome';
+const RESERVED_NAME_PREFIX = '_';
+const ROOT_FILE_PATH = '/';
+// Segmento fisso negli URL Moodle dei file dentro una cartella (`mod_folder`).
+const MOD_FOLDER_CONTENT_MARKER = '/mod_folder/content/';
+// Dopo `/mod_folder/content/<rev>/` servono almeno una sottocartella e il nome del file.
+const MIN_AFTER_REVISION_SEGMENTS = 2;
+const NOT_FOUND_INDEX = -1;
 
 /** L'URL non è https://webeep.polimi.it: non si scarica nulla da altri host. Il messaggio non riporta l'URL. */
 export class InvalidWebeepUrlError extends Error {
@@ -96,13 +105,100 @@ const UNSAFE_FILENAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/g;
 // Punti e spazi finali, vietati su Windows: "slide. " → "slide"; "slide.pdf" resta invariato.
 // https://regex101.com/?regex=%5B.%20%5D%2B%24&testString=slide.%20%0Aslide.pdf&flavor=javascript
 const TRAILING_DOTS_AND_SPACES = /[. ]+$/;
+// Separatori di percorso POSIX (`/`) e Windows (`\`): accetta `/` e `\`.
+// Passa: "Settimana 1/Esercizi\\PDF"; non passa: "Settimana 1".
+// https://regex101.com/?regex=%5B%2F%5C%5C%5D&testString=Settimana%201%2FEsercizi%5CPDF%0ASettimana%201&flavor=javascript
+const PATH_SEPARATORS = /[/\\]/;
+// Nomi di dispositivo riservati su Windows (CON, PRN, AUX, NUL, COM1-9, LPT1-9), anche con estensione:
+// Passa: "CON" e "nul.txt"; non passa: "CONSOLE" e "COM10".
+// https://regex101.com/?regex=%5E(con%7Cprn%7Caux%7Cnul%7Ccom%5B1-9%5D%7Clpt%5B1-9%5D)(%5C..%2B)%3F%24&testString=CON%0Anul.txt%0ACONSOLE%0ACOM10&flavor=javascript&flags=i
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..+)?$/i;
 
-/** Un segmento di percorso sicuro: niente separatori, niente `..`, lunghezza limitata. */
+/** Un segmento di percorso sicuro: niente separatori, niente `..`, niente nomi riservati Windows, lunghezza limitata. */
 export const sanitizeSegment = (raw: string): string => {
   const cleaned = raw.replace(UNSAFE_FILENAME_CHARS, '_').replace(TRAILING_DOTS_AND_SPACES, '').trim();
   const safe = cleaned === '..' || cleaned === '.' ? '' : cleaned;
-  return safe.slice(0, MAX_SEGMENT_LENGTH) || FALLBACK_SEGMENT;
+  const guarded = WINDOWS_RESERVED_NAME.test(safe) ? `${RESERVED_NAME_PREFIX}${safe}` : safe;
+  return guarded.slice(0, MAX_SEGMENT_LENGTH) || FALLBACK_SEGMENT;
 };
+
+/**
+ * Estrae i segmenti di un percorso relativo Moodle: divide su `/` e `\`, ripulisce gli spazi
+ * agli estremi e scarta segmenti vuoti, `.` e `..`.
+ */
+export const parseRelativePathSegments = (rawPath: string | undefined): readonly string[] => {
+  if (rawPath === undefined) return [];
+  return rawPath
+    .split(PATH_SEPARATORS)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+};
+
+/** Campi minimi di un contenuto di modulo necessari a risolverne il percorso relativo. */
+export type ModuleFilePathInput = {
+  readonly filepath?: string;
+  readonly fileurl?: string;
+  readonly filename: string;
+};
+
+/** Rimuove query (`?…`) e frammento (`#…`) da un URL grezzo senza lanciare eccezioni. */
+const stripQueryAndHash = (rawUrl: string): string => {
+  const [beforeHash = ''] = rawUrl.split('#');
+  const [cleanUrl = ''] = beforeHash.split('?');
+  return cleanUrl;
+};
+
+/** Decodifica un segmento URL senza lanciare eccezioni su percent-encoding malformato. */
+const safeDecodeUriSegment = (segment: string): string => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    // Percent-encoding malformato nell'URL: manteniamo il segmento grezzo senza bloccare il percorso.
+    return segment;
+  }
+};
+
+/** Formatta una lista di segmenti nel percorso canonico Moodle (`/a/b/` oppure `/`). */
+const formatMoodlePath = (segments: readonly string[]): string =>
+  segments.length > 0 ? `${ROOT_FILE_PATH}${segments.join(ROOT_FILE_PATH)}${ROOT_FILE_PATH}` : ROOT_FILE_PATH;
+
+/**
+ * Fallback difensivo per `mod_folder`: estrae i segmenti di sottocartella da un URL
+ * `/mod_folder/content/<rev>/<seg1>/.../<filename>`, decodificandoli in modo sicuro.
+ */
+const extractModFolderSegmentsFromUrl = (fileUrl: string | undefined): readonly string[] => {
+  if (!fileUrl) return [];
+  const cleanUrl = stripQueryAndHash(fileUrl);
+  const markerIndex = cleanUrl.indexOf(MOD_FOLDER_CONTENT_MARKER);
+  if (markerIndex === NOT_FOUND_INDEX) return [];
+
+  const afterMarker = cleanUrl.slice(markerIndex + MOD_FOLDER_CONTENT_MARKER.length);
+  const [revision, ...rest] = afterMarker.split(ROOT_FILE_PATH);
+  const fileSegment = rest[rest.length - 1];
+  if (!revision || rest.length < MIN_AFTER_REVISION_SEGMENTS || !fileSegment) return [];
+
+  return rest.slice(0, rest.length - 1).flatMap((segment) => parseRelativePathSegments(safeDecodeUriSegment(segment)));
+};
+
+/**
+ * Risolve il percorso relativo Moodle (`/a/b/` oppure `/`) di un file di modulo.
+ * Usa `filepath` quando contiene almeno una sottocartella; altrimenti prova il fallback
+ * difensivo estraendo i segmenti dall'URL `mod_folder`.
+ */
+export const resolveModuleFilePath = (content: ModuleFilePathInput): string => {
+  const fromField = parseRelativePathSegments(content.filepath);
+  if (fromField.length > 0) return formatMoodlePath(fromField);
+
+  const fromUrl = extractModFolderSegmentsFromUrl(content.fileurl);
+  return formatMoodlePath(fromUrl);
+};
+
+/**
+ * Converte un percorso relativo Moodle in segmenti sicuri per il filesystem: scarta `.` e `..`,
+ * limita la profondità a `MAX_PATH_DEPTH` e sanitizza ogni segmento (inclusi i nomi riservati Windows).
+ */
+export const sanitizePathSegments = (rawPath: string | undefined): readonly string[] =>
+  parseRelativePathSegments(rawPath).slice(0, MAX_PATH_DEPTH).map(sanitizeSegment);
 
 export type FetchWebeepFileOptions = {
   /** URL del file su WeBeep (`https://webeep.polimi.it/…`): altri host sono rifiutati. */

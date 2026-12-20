@@ -3,15 +3,16 @@
  * le date relative a "adesso". Lo stato mutabile (preferiti, notifiche lette) sta
  * qui perché è parte dei dati, non degli handler.
  */
-import type {
-  CalendarEvent,
-  Course,
-  CourseModuleContext,
-  CourseSearchResult,
-  CourseSection,
-  CourseTimelineClassification,
-  ModuleContent,
-  MoodleNotification,
+import {
+  parseRelativePathSegments,
+  type CalendarEvent,
+  type Course,
+  type CourseModuleContext,
+  type CourseSearchResult,
+  type CourseSection,
+  type CourseTimelineClassification,
+  type ModuleContent,
+  type MoodleNotification,
 } from '@webeep/moodle-api';
 import type { CoursePage, CoursePageFile } from '../../../../shared/ipc';
 import fixtures from '../mock-fixtures.json';
@@ -25,6 +26,11 @@ const BINARY_MIMETYPE = 'application/octet-stream';
 const SEARCH_LOCALE = 'it-IT';
 const DEADLINES_PARAM = 'deadlines';
 const NO_DEADLINES_PARAM_VALUE = 'none';
+const FOLDER_MODNAME = 'folder';
+const MOD_FOLDER_AREA = 'mod_folder';
+const MOD_RESOURCE_AREA = 'mod_resource';
+const PATH_SEPARATOR = '/';
+const EMPTY_LENGTH = 0;
 
 /** Parametri dell'URL letti una volta sola: `?mock=…`, `?update=…`, `?deadlines=…`. */
 export const mockSearchParams = new URLSearchParams(window.location.search);
@@ -73,16 +79,28 @@ export const matchesSearch = (course: CourseSearchResult, normalizedQuery: strin
     field.toLocaleLowerCase(SEARCH_LOCALE).includes(normalizedQuery),
   );
 
-type FixtureFile = { readonly name: string; readonly size: number; readonly daysAgo: number };
+type FixtureFile = {
+  readonly name: string;
+  readonly size: number;
+  readonly daysAgo: number;
+  readonly filepath?: string;
+};
 
-const toContent = (file: FixtureFile): ModuleContent => ({
-  type: 'file',
-  filename: file.name,
-  filesize: file.size,
-  fileurl: `${mockUser.siteurl}/webservice/pluginfile.php/1/mod_resource/content/1/${encodeURIComponent(file.name)}`,
-  timemodified: nowSeconds - file.daysAgo * DAY_S,
-  mimetype: mimetypeOf(file.name),
-});
+const toContent = (file: FixtureFile, modname: string): ModuleContent => {
+  // Includere i segmenti del percorso nell'URL evita collisioni tra file omonimi in sottocartelle diverse.
+  const encodedSubpath = parseRelativePathSegments(file.filepath).map(encodeURIComponent).join(PATH_SEPARATOR);
+  const pathPrefix = encodedSubpath.length > EMPTY_LENGTH ? `${encodedSubpath}${PATH_SEPARATOR}` : '';
+  const area = modname === FOLDER_MODNAME ? MOD_FOLDER_AREA : MOD_RESOURCE_AREA;
+  return {
+    type: 'file',
+    filename: file.name,
+    filepath: file.filepath,
+    filesize: file.size,
+    fileurl: `${mockUser.siteurl}/webservice/pluginfile.php/1/${area}/content/1/${pathPrefix}${encodeURIComponent(file.name)}`,
+    timemodified: nowSeconds - file.daysAgo * DAY_S,
+    mimetype: mimetypeOf(file.name),
+  };
+};
 
 type PageFixture = (typeof fixtures.pages)[number];
 type PageFileFixture = PageFixture['files'][number];
@@ -129,7 +147,7 @@ export const sections: readonly CourseSection[] = fixtures.sections.map((section
     contents:
       'externalUrl' in module
         ? [{ type: 'url', filename: module.name, filesize: 0, fileurl: module.externalUrl }]
-        : module.files.map(toContent),
+        : module.files.map((file) => toContent(file, module.modname)),
   })),
 }));
 

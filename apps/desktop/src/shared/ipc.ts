@@ -40,6 +40,10 @@ export type FileRequest = {
   readonly fileName: string;
   readonly courseName: string;
   readonly sectionName?: string;
+  /** Nome del modulo cartella su WeBeep, quando il file proviene da `mod_folder`. */
+  readonly folderName?: string;
+  /** Percorso relativo Moodle del file dentro la cartella (es. `"/Settimana 1/Esercizi/"`). */
+  readonly filePath?: string;
   /** `timemodified` del file: se il file locale è più recente non si riscarica. */
   readonly timeModified?: number;
 };

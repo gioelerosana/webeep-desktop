@@ -257,9 +257,68 @@ describe('server MCP', () => {
     expect(result.isError).toBeFalsy();
     expect(text).toContain('cmid 45 · resource: Dispense');
     expect(text).toContain('Le dispense della lezione');
+    expect(text).toContain('  - dispense.txt (file)');
     expect(text).toContain(`fileUrl: ${WEBEEP_FILE_URL}`);
     expect(text).not.toContain(FAKE_TOKEN);
     expect(text).not.toContain('<b>');
+  });
+
+  it('get_course_contents mostra il percorso relativo dei file nelle sottocartelle di mod_folder', async () => {
+    const folderSections: readonly CourseSection[] = [
+      {
+        id: 2,
+        name: 'Materiali',
+        section: 1,
+        summary: '',
+        visible: true,
+        uservisible: true,
+        modules: [
+          {
+            id: 50,
+            name: 'Cartella esercizi',
+            modname: 'folder',
+            visible: true,
+            uservisible: true,
+            contents: [
+              {
+                type: 'file',
+                filename: 'indice.pdf',
+                filepath: '/',
+                filesize: 1024,
+                fileurl: 'https://webeep.polimi.it/webservice/pluginfile.php/10/mod_folder/content/0/indice.pdf',
+                timemodified: NOW_SECONDS,
+                mimetype: 'application/pdf',
+              },
+              {
+                type: 'file',
+                filename: 'foglio1.pdf',
+                filepath: '/Settimana 1/Esercizi/',
+                filesize: 2048,
+                fileurl: 'https://webeep.polimi.it/webservice/pluginfile.php/10/mod_folder/content/0/Settimana%201/Esercizi/foglio1.pdf',
+                timemodified: NOW_SECONDS,
+                mimetype: 'application/pdf',
+              },
+              {
+                type: 'file',
+                filename: 'soluzioni.pdf',
+                filepath: '/',
+                filesize: 3072,
+                fileurl: 'https://webeep.polimi.it/webservice/pluginfile.php/10/mod_folder/content/0/Settimana%202/soluzioni.pdf',
+                timemodified: NOW_SECONDS,
+                mimetype: 'application/pdf',
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    vi.mocked(getCourseContents).mockResolvedValue(folderSections);
+    const result = await callTool(handler, 'get_course_contents', { courseId: 3 });
+    const text = textOf(result);
+    expect(result.isError).toBeFalsy();
+    expect(text).toContain('  - indice.pdf (file)');
+    expect(text).toContain('  - Settimana 1/Esercizi/foglio1.pdf (file)');
+    expect(text).toContain('  - Settimana 2/soluzioni.pdf (file)');
   });
 
   it('get_upcoming_deadlines scarta le scadenze oltre la finestra', async () => {
@@ -336,6 +395,55 @@ describe('server MCP', () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe('il modulo indicato non è una pagina');
     expect(getPages).not.toHaveBeenCalled();
+  });
+
+  it('get_page mostra il percorso relativo per i file allegati in sottocartelle', async () => {
+    vi.mocked(getCourseModule).mockResolvedValue({
+      id: 12,
+      course: 3,
+      module: 2,
+      name: 'Programma',
+      modname: 'page',
+      visible: true,
+      uservisible: true,
+    });
+    vi.mocked(getPages).mockResolvedValue([
+      {
+        id: 100,
+        coursemodule: 12,
+        course: 3,
+        name: 'Programma',
+        intro: '',
+        introfiles: [
+          {
+            filename: 'indice.pdf',
+            filepath: '/',
+            filesize: 512,
+            fileurl: `https://webeep.polimi.it/webservice/pluginfile.php/10/mod_page/intro/indice.pdf?token=${FAKE_TOKEN}`,
+            timemodified: NOW_SECONDS,
+            mimetype: 'application/pdf',
+          },
+        ],
+        content: '<p>Dettagli del corso</p>',
+        contentfiles: [
+          {
+            filename: 'lezione1.pdf',
+            filepath: '/Settimana 1/Slide/',
+            filesize: 4096,
+            fileurl: `https://webeep.polimi.it/webservice/pluginfile.php/10/mod_page/content/1/Settimana%201/Slide/lezione1.pdf?token=${FAKE_TOKEN}`,
+            timemodified: NOW_SECONDS,
+            mimetype: 'application/pdf',
+          },
+        ],
+        timemodified: NOW_SECONDS,
+      },
+    ]);
+    const result = await callTool(handler, 'get_page', { cmid: 12 });
+    const text = textOf(result);
+    expect(result.isError).toBeFalsy();
+    expect(text).toContain('- indice.pdf · ');
+    expect(text).toContain('- Settimana 1/Slide/lezione1.pdf · ');
+    expect(text).not.toContain(FAKE_TOKEN);
   });
 
   it('un token scaduto cancella la sessione e chiede di ricollegare', async () => {

@@ -1,0 +1,72 @@
+[
+  {
+    "id": 7101,
+    "name": "Laboratori",
+    "summary": "<p>Materiali divisi per settimana</p>",
+    "section": 1,
+    "visible": 1,
+    "uservisible": true,
+    "modules": [
+      {
+        "id": 8101,
+        "name": "Materiali di laboratorio",
+        "modname": "folder",
+        "instance": 21,
+        "visible": 1,
+        "uservisible": true,
+        "contents": [
+          {
+            "type": "file",
+            "filename": "programma.pdf",
+            "filepath": "/",
+            "filesize": 12288,
+            "fileurl": "https://webeep.polimi.it/webservice/pluginfile.php/300/mod_folder/content/0/programma.pdf?forcedownload=1",
+            "timemodified": 1725600000,
+            "mimetype": "application/pdf",
+            "author": "Docente"
+          },
+          {
+            "type": "file",
+            "filename": "esercizi.pdf",
+            "filepath": "/Settimana 1/",
+            "filesize": 16384,
+            "fileurl": "https://webeep.polimi.it/webservice/pluginfile.php/300/mod_folder/content/0/Settimana%201/esercizi.pdf?forcedownload=1",
+            "timemodified": 1725600100,
+            "mimetype": "application/pdf",
+            "author": "Docente"
+          },
+          {
+            "type": "file",
+            "filename": "esercizi.pdf",
+            "filepath": "/Settimana 1/Soluzioni/",
+            "filesize": 24576,
+            "fileurl": "https://webeep.polimi.it/webservice/pluginfile.php/300/mod_folder/content/0/Settimana%201/Soluzioni/esercizi.pdf?forcedownload=1",
+            "timemodified": 1725600200,
+            "mimetype": "application/pdf",
+            "author": "Docente"
+          },
+          {
+            "type": "file",
+            "filename": "esercizi.pdf",
+            "filepath": "/Settimana 2/",
+            "filesize": 18432,
+            "fileurl": "https://webeep.polimi.it/webservice/pluginfile.php/300/mod_folder/content/0/Settimana%202/esercizi.pdf?forcedownload=1",
+            "timemodified": 1725600300,
+            "mimetype": "application/pdf",
+            "author": "Docente"
+          },
+          {
+            "type": "file",
+            "filename": "appunti.pdf",
+            "filepath": null,
+            "filesize": 8192,
+            "fileurl": "https://webeep.polimi.it/webservice/pluginfile.php/300/mod_folder/content/0/Settimana%202/Extra%20%C3%A0/appunti.pdf?forcedownload=1",
+            "timemodified": 1725600400,
+            "mimetype": "application/pdf",
+            "author": null
+          }
+        ]
+      }
+    ]
+  }
+]

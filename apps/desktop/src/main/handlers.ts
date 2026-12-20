@@ -10,6 +10,7 @@
  * finestra, se esiste) invece di un `IpcMainInvokeEvent`.
  */
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron';
+import { z } from 'zod';
 import {
   getCourseContents,
   getCourses,
@@ -29,6 +30,7 @@ import {
   COURSE_SEARCH_MIN_QUERY_LENGTH,
   COURSE_SEARCH_PAGE_SIZE,
   type CourseFavouriteRequest,
+  type FileRequest,
   type IpcArgs,
   type IpcChannel,
   type IpcErrorKind,
@@ -82,6 +84,34 @@ const EXTERNAL_PROTOCOLS: readonly string[] = ['http:', 'https:'];
 const WINDOW_UNAVAILABLE_MESSAGE = 'nessuna finestra per questo comando';
 /* Il renderer non è fidato: un numero di pagina senza limite si inoltrerebbe a WeBeep così com'è. Il tetto rifiuta i valori anomali prima della chiamata. */
 const MAX_SEARCH_PAGE = 1000;
+const MIN_NON_EMPTY_LENGTH = 1;
+const INVALID_FILE_REQUEST_MESSAGE = 'Richiesta del file non valida';
+const INVALID_FILE_PATH_MESSAGE = 'Percorso del file non valido';
+
+/* Gli argomenti di `files:*` arrivano dal renderer non fidato: si validano con Zod prima di toccare il disco. */
+const fileRequestSchema: z.ZodType<FileRequest> = z.object({
+  fileUrl: z.string().min(MIN_NON_EMPTY_LENGTH),
+  fileName: z.string().min(MIN_NON_EMPTY_LENGTH),
+  courseName: z.string().min(MIN_NON_EMPTY_LENGTH),
+  sectionName: z.string().optional(),
+  folderName: z.string().optional(),
+  filePath: z.string().optional(),
+  timeModified: z.number().finite().nonnegative().optional(),
+});
+
+const revealPathSchema = z.string().min(MIN_NON_EMPTY_LENGTH);
+
+const parseFileRequest = (raw: unknown): FileRequest => {
+  const parsed = fileRequestSchema.safeParse(raw);
+  if (!parsed.success) throw new InvalidFileRequestError(INVALID_FILE_REQUEST_MESSAGE);
+  return parsed.data;
+};
+
+const parseRevealPath = (raw: unknown): string => {
+  const parsed = revealPathSchema.safeParse(raw);
+  if (!parsed.success) throw new InvalidFileRequestError(INVALID_FILE_PATH_MESSAGE);
+  return parsed.data;
+};
 
 class InvalidSearchRequestError extends Error {
   override readonly name = 'InvalidSearchRequestError';
@@ -210,12 +240,12 @@ const handlers: Handlers = {
   'course:page': async (_context, request) => getCoursePage(request),
 
   'files:open': async (_context, file) => {
-    await openFile(file);
+    await openFile(parseFileRequest(file));
     return null;
   },
-  'files:download': async (_context, file) => downloadFile(file),
+  'files:download': async (_context, file) => downloadFile(parseFileRequest(file)),
   'files:reveal': async (_context, path) => {
-    revealFile(path);
+    await revealFile(parseRevealPath(path));
     return null;
   },
 

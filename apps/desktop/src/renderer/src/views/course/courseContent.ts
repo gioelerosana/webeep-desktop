@@ -7,8 +7,10 @@ import type { Course, CourseModule, CourseSection, ModuleContent } from '@webeep
 import type { FileRequest } from '../../../../shared/ipc';
 import { hasRichContent, parseRichHtml, type RichNode } from '../../components/rich-html/parseRichHtml';
 import { formatDateTime, formatFileSize, htmlToText, joinMeta, parseCourseName } from '../../lib/format';
+import { buildFolderTree, filterFolderTree, type FolderNode } from './folderTree';
 
 const LOCALE = 'it-IT';
+const ZERO_FILE_COUNT = 0;
 const SINGLE_FILE_COUNT = 1;
 
 export const LABEL_MODNAME = 'label';
@@ -27,6 +29,10 @@ export type DownloadableFile = {
   readonly fileurl: string;
   readonly filename: string;
   readonly timemodified?: number;
+  /** Nome del modulo cartella (`mod_folder`), presente quando il file proviene da una cartella. */
+  readonly folderName?: string;
+  /** Percorso relativo Moodle del file dentro la cartella (es. `"/Settimana 1/Esercizi/"`). */
+  readonly filePath?: string;
 };
 
 /** Dati per la riga secondaria di un file: estensione, dimensione, data. */
@@ -42,7 +48,7 @@ export type CourseRow =
   | { readonly kind: 'page'; readonly module: CourseModule }
   | { readonly kind: 'link'; readonly module: CourseModule; readonly url: string | undefined }
   | { readonly kind: 'file'; readonly module: CourseModule; readonly file: CourseFile }
-  | { readonly kind: 'folder'; readonly module: CourseModule; readonly files: readonly CourseFile[] };
+  | { readonly kind: 'folder'; readonly module: CourseModule; readonly tree: FolderNode };
 
 export type CourseSectionView = {
   readonly id: number;
@@ -90,15 +96,17 @@ const toModuleRow = (module: CourseModule, query: string): CourseRow | undefined
     return nameMatches || matches(query, single.filename) ? { kind: 'file', module, file: single } : undefined;
   }
 
-  // Se il nome del modulo corrisponde, ogni file è un risultato; altrimenti solo quelli con il nome giusto.
-  const matchingFiles = nameMatches ? files : files.filter((file) => matches(query, file.filename));
-  return matchingFiles.length > 0 ? { kind: 'folder', module, files: matchingFiles } : undefined;
+  // Se il nome del modulo corrisponde, tutto l'albero è un risultato; altrimenti si filtrano sottocartelle e file.
+  const filteredTree = filterFolderTree(buildFolderTree(files), query, nameMatches);
+  return filteredTree !== null && filteredTree.fileCount > ZERO_FILE_COUNT
+    ? { kind: 'folder', module, tree: filteredTree }
+    : undefined;
 };
 
-const rowFiles = (row: CourseRow): readonly CourseFile[] => {
-  if (row.kind === 'file') return [row.file];
-  if (row.kind === 'folder') return row.files;
-  return [];
+const rowFileCount = (row: CourseRow): number => {
+  if (row.kind === 'file') return SINGLE_FILE_COUNT;
+  if (row.kind === 'folder') return row.tree.fileCount;
+  return ZERO_FILE_COUNT;
 };
 
 /**
@@ -120,7 +128,7 @@ export const buildSectionViews = (sections: readonly CourseSection[], query: str
         name: section.name,
         summary: parseRichHtml(section.summary),
         rows,
-        fileCount: rows.flatMap(rowFiles).length,
+        fileCount: rows.reduce((total, row) => total + rowFileCount(row), ZERO_FILE_COUNT),
       };
     })
     .filter((view) => (normalized ? view.rows.length > 0 : view.rows.length > 0 || hasRichContent(view.summary)));
@@ -145,6 +153,8 @@ export const toFileRequest = (file: DownloadableFile, courseName: string, sectio
   fileName: file.filename,
   courseName,
   sectionName,
+  folderName: file.folderName,
+  filePath: file.filePath,
   timeModified: file.timemodified,
 });
 

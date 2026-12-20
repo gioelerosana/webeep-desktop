@@ -6,6 +6,8 @@ import {
   getCourseContents,
   getCourses,
   htmlToText,
+  parseRelativePathSegments,
+  resolveModuleFilePath,
   type Course,
   type CourseModule,
   type CourseSection,
@@ -19,6 +21,7 @@ import { defineTool } from './define.js';
 
 const COURSE_ID_MIN = 1;
 const NO_RESULTS = 'nessun risultato';
+const PATH_SEPARATOR = '/';
 
 const LIST_COURSES_DESCRIPTION =
   'Elenca i corsi iscritti su WeBeep con id, nome, nome breve e se sono tra i preferiti. ' +
@@ -40,14 +43,21 @@ const CLASSIFICATION_LABELS: Readonly<Record<'inprogress' | 'past' | 'future' | 
 const courseLine = (course: Course): string =>
   `- id ${course.id}: ${course.fullname} (${course.shortname}) · preferito: ${yesNo(course.isfavourite)}`;
 
+/** Nome del file con eventuale sottocartella relativa; resta invariato se in radice. */
+const formatRelativeFileName = (file: ModuleContent): string => {
+  const segments = parseRelativePathSegments(resolveModuleFilePath(file));
+  return segments.length > 0 ? `${segments.join(PATH_SEPARATOR)}${PATH_SEPARATOR}${file.filename}` : file.filename;
+};
+
 const fileLine = (file: ModuleContent): string => {
+  const displayName = formatRelativeFileName(file);
   const details = [
     file.filesize > 0 ? formatBytes(file.filesize) : undefined,
     file.timemodified !== undefined ? formatIsoRome(file.timemodified) : undefined,
     file.mimetype,
     file.fileurl !== undefined ? `fileUrl: ${file.fileurl}` : undefined,
   ].filter((detail): detail is string => detail !== undefined);
-  return `  - ${[`${file.filename} (${file.type})`, ...details].join(' · ')}`;
+  return `  - ${[`${displayName} (${file.type})`, ...details].join(' · ')}`;
 };
 
 const moduleBlock = (module: CourseModule): readonly string[] => {

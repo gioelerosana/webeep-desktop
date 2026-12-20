@@ -35,9 +35,13 @@
       "summary": "<p>Il corso si articola in lezioni teoriche e in esercitazioni settimanali. Le <b>slide</b> delle prime lezioni sono nella cartella <a href=\"https://webeep.polimi.it/mod/folder/view.php?id=21\">Slide lezioni 1-5</a>, mentre le registrazioni stanno su <a href=\"https://politecnicomilano.webex.com\">Webex</a>.</p><p>Prima di ogni lezione conviene:</p><ul><li>rileggere le slide della lezione precedente</li><li>provare almeno <em>un</em> esercizio sul libro di testo</li><li>annotare i dubbi da portare al ricevimento</li></ul><p>Ordine di studio consigliato:</p><ol><li>teoria, dalla pagina della lezione</li><li>esempi svolti in aula</li><li>esercizi del quiz di autovalutazione</li></ol><p>Nota sulle date:<br>le lezioni del giovedì si svolgono in aula T.2.1<br>le lezioni di recupero sono annunciate sugli avvisi</p><p>Il programma è indicativo: gli argomenti possono <i>spostarsi</i> di una settimana in base al ritmo della classe. Gli eventuali cambi vengono comunicati nel forum degli avvisi, che resta la fonte ufficiale.</p><p>Per approfondire la teoria, il materiale di riferimento è citato nella <a href=\"https://www.polimi.it/\">pagina del Politecnico</a>; la bibliografia completa è nella sezione Risorse extra.</p>",
       "modules": [
         { "id": 21, "name": "Slide lezioni 1-5", "modname": "folder", "files": [
-          { "name": "L01 Introduzione.pdf", "size": 2400000, "daysAgo": 30 },
-          { "name": "L02 Limiti.pdf", "size": 3100000, "daysAgo": 23 },
-          { "name": "L03 Derivate.pdf", "size": 2900000, "daysAgo": 16 }
+          { "name": "L01 Introduzione.pdf", "size": 2400000, "daysAgo": 30, "filepath": "/" },
+          { "name": "L02 Limiti.pdf", "size": 3100000, "daysAgo": 23, "filepath": "/Settimana 1/" },
+          { "name": "Foglio 1.pdf", "size": 510000, "daysAgo": 22, "filepath": "/Settimana 1/Esercizi/" },
+          { "name": "soluzioni.pdf", "size": 340000, "daysAgo": 20, "filepath": "/Settimana 1/Esercizi/Soluzioni/" },
+          { "name": "L03 Derivate.pdf", "size": 2900000, "daysAgo": 16, "filepath": "/Settimana 2/" },
+          { "name": "Foglio 2.pdf", "size": 480000, "daysAgo": 15, "filepath": "/Settimana 2/Esercizi/" },
+          { "name": "soluzioni.pdf", "size": 390000, "daysAgo": 13, "filepath": "/Settimana 2/Esercizi/" }
         ] },
         { "id": 22, "name": "Registrazioni su Webex", "modname": "url", "externalUrl": "https://politecnicomilano.webex.com", "files": [] },
         { "id": 23, "name": "Le lezioni del giovedì sono in aula T.2.1", "modname": "label", "description": "<p>Le lezioni del giovedì sono in aula <b>T.2.1</b>.</p>", "files": [] },

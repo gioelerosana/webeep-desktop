@@ -24,7 +24,7 @@ export const CoursePageFiles = ({ files, sectionName, fileActions }: CoursePageF
             icon={FileText}
             name={file.filename}
             meta={fileMeta(file)}
-            file={file}
+            file={{ ...file, filePath: file.filepath }}
             sectionName={sectionName}
             fileActions={fileActions}
           />
